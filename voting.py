@@ -166,3 +166,162 @@ def next():
 
 
 
+
+
+
+
+
+connect1=sql.connect("vote.db")
+querry1=connect1.cursor()
+connect2=sql.connect("candidate.db")
+querry2=connect2.cursor()
+connect3=sql.connect("code.db")
+querry3=connect3.cursor()
+house_list=['yellow','red','blue','green']
+length1=len(house_list)
+y1=0
+for x in ["voted_for_red","voted_for_blue","voted_for_green","voted_for_yellow"]:
+    z="DELETE FROM {}".format(x)
+    querry3.execute(z)
+    connect3.commit()
+    
+for x in range(0,length1):
+    name="candidates_for_{}".format(house_list[y1])
+    z="SELECT House_Captain FROM {} WHERE House_Captain NOT LIKE 'None'".format(name)
+    querry2.execute(z)
+    List_captain=querry2.fetchall()
+    List_captain_Final=[]
+    for x in List_captain:
+        for y in x:
+            List_captain_Final.append(y)
+    #(List_captain_Final)
+    z="SELECT House_Vice_Captain FROM {} WHERE House_Vice_Captain NOT LIKE 'None'".format(name)
+    querry2.execute(z)
+    List_Vice_captain=querry2.fetchall()
+    List_Vice_captain_Final=[]
+    for x in List_Vice_captain:
+        for y in x:
+            List_Vice_captain_Final.append(y)
+    #(List_Vice_captain_Final)
+
+    z="DROP TABLE IF EXISTS vote_for_captain_{}".format(house_list[y1])
+    querry1.execute(z)
+    connect1.commit()
+    z="DROP TABLE IF EXISTS vote_for_vice_captain_{}".format(house_list[y1])
+    querry1.execute(z)
+    connect1.commit()
+    z="create table vote_for_captain_{} (none text DEFAULT 0)".format(house_list[y1])
+    querry1.execute(z)
+    connect1.commit()
+    z="create table vote_for_vice_captain_{} (none text DEFAULT 0)".format(house_list[y1])
+    querry1.execute(z)
+    connect1.commit()
+    length=len(List_Vice_captain_Final)
+    n=0
+    for x in range(0,length):
+        z="ALTER TABLE vote_for_vice_captain_{} ADD {} text DEFAULT 0".format(house_list[y1],List_Vice_captain_Final[n])
+        querry1.execute(z)
+        connect1.commit()
+        z="INSERT INTO vote_for_vice_captain_{}({}) VAlUES (0)".format(house_list[y1],List_Vice_captain_Final[n])
+        querry1.execute(z)
+        connect1.commit()
+        n=n+1
+
+    length=len(List_captain_Final)
+    #(length)
+    n=0
+    for x in range(0,length):
+        z="ALTER TABLE vote_for_captain_{} ADD {} text DEFAULT 0".format(house_list[y1],List_captain_Final[n])
+        querry1.execute(z)
+        connect1.commit()
+        z="INSERT INTO vote_for_captain_{}({}) VAlUES (0)".format(house_list[y1],List_captain_Final[n])
+        querry1.execute(z)
+        connect1.commit()
+        n=n+1
+    y1=y1+1
+connect=sql.connect("data.db")
+querry=connect.cursor()
+List=post()
+for x in List:
+    z="UPDATE {} SET Votes = 0".format(x)
+    querry.execute(z)
+    connect.commit()
+connect.close()
+
+
+def alt_f4(event):
+    global pressed_f4
+    #('Alt-F4 pressed')
+    pressed_f4 = True
+
+global vote_btn
+
+def destroy(frame):
+    frame.destroy()
+def vote():
+    connect=sql.connect("vote.db")
+    querry=connect.cursor()
+    if len(List_captain_Final)!=0 and len(List_Vice_captain_Final)!=0:
+        house_captain=Captain.get()
+        house_vice_captain=Vice_Captain.get()
+        z="UPDATE vote_for_vice_captain_{} SET {} = {}+1 ".format(tkvarq.get(),house_vice_captain,house_vice_captain)
+        querry.execute(z)
+        connect.commit()
+        z="UPDATE vote_for_captain_{} SET {} = {}+1 ".format(tkvarq.get(),house_captain,house_captain)
+        querry.execute(z)
+        connect.commit()
+        sel_Captain.destroy()
+        sel_Vice_Captain.destroy()
+        lc.destroy()
+        lvc.destroy()
+
+    elif len(List_captain_Final)!=0:
+        house_captain=Captain.get()
+        z="UPDATE vote_for_captain_{} SET {} = {}+1 ".format(tkvarq.get(),house_captain,house_captain)
+        querry.execute(z)
+        connect.commit()
+        sel_Captain.destroy()
+        lc.destroy()
+    elif len(List_Vice_captain_Final)!=0:
+        house_vice_captain=Vice_Captain.get()
+        z="UPDATE vote_for_vice_captain_{} SET {} = {}+1 ".format(tkvarq.get(),house_vice_captain,house_vice_captain)
+        querry.execute(z)
+        connect.commit()
+        lvc.destroy()
+        sel_Vice_Captain.destroy()
+
+    else:
+        pass
+
+
+    
+        
+    List=post()
+    if len(List)!=0:
+        connect=sql.connect("data.db")
+        querry=connect.cursor()
+        candidate=[]
+        
+        for c in g:
+            candidate.append(c.get())
+        n=0  
+        for x in new:
+            y=candidate[n]
+            z="UPDATE {} SET Votes = Votes+1 WHERE candidate_name='{}'".format(x,y)
+            querry.execute(z)
+            connect.commit()
+            n=n+1
+        connect.close()
+        t="You have SUCCESSFULLY VOTED!"
+        warning(t)
+        code.delete(0, 'end')
+        vote_btn.destroy()
+        destroy(fr)
+        destroy(ask)
+    else:
+        t="You have SUCCESSFULLY VOTED!"
+        warning(t)
+        code.delete(0, 'end')
+        vote_btn.destroy()
+        destroy(fr)
+        destroy(ask)
