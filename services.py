@@ -1,0 +1,338 @@
+import hashlib
+import secrets
+import string
+from pathlib import Path
+
+from database import DB_PATH, HOUSES, HOUSE_POSTS, get_connection, init_db
+
+OTVC_ALPHABET = string.ascii_uppercase + string.digits
+OTVC_LENGTH = 8
+MAX_OTVC_BATCH = 500
+
+
+def _validate_house(house: str) -> str:
+    value = house.strip().lower()
+    if value not in HOUSES:
+        raise ValueError(f"Invalid house: {house}")
+    return value
+
+
+def hash_otvc(code: str) -> str:
+    normalized = code.strip().upper()
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def create_post(name: str, is_house_post: bool = False, db_path: Path | str = DB_PATH) -> int:
+    cleaned = name.strip()
+    if not cleaned:
+        raise ValueError("Post name is required")
+    init_db(db_path)
+    with get_connection(db_path) as conn:
+        cur = conn.execute(
+            "INSERT INTO posts (name, is_house_post) VALUES (?, ?)",
+            (cleaned, 1 if is_house_post else 0),
+        )
+        conn.commit()
+        return int(cur.lastrowid)
+
+
+def list_posts(include_house_posts: bool = False, db_path: Path | str = DB_PATH) -> list[dict]:
+    init_db(db_path)
+    query = "SELECT id, name, is_house_post FROM posts"
+    if not include_house_posts:
+        query += " WHERE is_house_post = 0"
+    query += " ORDER BY id"
+    with get_connection(db_path) as conn:
+        rows = conn.execute(query).fetchall()
+    return [dict(row) for row in rows]
+
+
+def delete_post(post_id: int, db_path: Path | str = DB_PATH) -> None:
+    init_db(db_path)
+    with get_connection(db_path) as conn:
+        conn.execute(
+            "DELETE FROM posts WHERE id = ? AND is_house_post = 0",
+            (post_id,),
+        )
+        conn.commit()
+
+
+def get_post_id(name: str, db_path: Path | str = DB_PATH) -> int | None:
+    init_db(db_path)
+    with get_connection(db_path) as conn:
+        row = conn.execute("SELECT id FROM posts WHERE name = ?", (name.strip(),)).fetchone()
+    return int(row["id"]) if row else None
+
+
+def add_candidate(
+    post_id: int,
+    name: str,
+    house: str | None = None,
+    db_path: Path | str = DB_PATH,
+) -> int:
+    cleaned_name = name.strip()
+    if not cleaned_name:
+        raise ValueError("Candidate name is required")
+    cleaned_house = _validate_house(house) if house is not None else None
+    init_db(db_path)
+    with get_connection(db_path) as conn:
+        cur = conn.execute(
+            "INSERT INTO candidates (post_id, house, name) VALUES (?, ?, ?)",
+            (post_id, cleaned_house, cleaned_name),
+        )
+        conn.commit()
+        return int(cur.lastrowid)
+
+
+def list_candidates(
+    post_id: int,
+    house: str | None = None,
+    db_path: Path | str = DB_PATH,
+) -> list[dict]:
+    init_db(db_path)
+    with get_connection(db_path) as conn:
+        if house is None:
+            rows = conn.execute(
+                "SELECT id, post_id, house, name FROM candidates WHERE post_id = ? AND house IS NULL ORDER BY name",
+                (post_id,),
+            ).fetchall()
+        else:
+            cleaned_house = _validate_house(house)
+            rows = conn.execute(
+                "SELECT id, post_id, house, name FROM candidates WHERE post_id = ? AND house = ? ORDER BY name",
+                (post_id, cleaned_house),
+            ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def delete_candidate(candidate_id: int, db_path: Path | str = DB_PATH) -> None:
+    init_db(db_path)
+    with get_connection(db_path) as conn:
+        conn.execute("DELETE FROM candidates WHERE id = ?", (candidate_id,))
+        conn.commit()
+
+
+def generate_otvc_batch(
+    house: str,
+    count: int,
+    replace_existing: bool = False,
+    length: int = OTVC_LENGTH,
+    db_path: Path | str = DB_PATH,
+) -> list[str]:
+    cleaned_house = _validate_house(house)
+    if count < 1 or count > MAX_OTVC_BATCH:
+        raise ValueError(f"Count must be between 1 and {MAX_OTVC_BATCH}")
+    if length < 6 or length > 16:
+        raise ValueError("OTVC length must be between 6 and 16")
+    init_db(db_path)
+    generated: list[str] = []
+    seen_hashes: set[str] = set()
+    with get_connection(db_path) as conn:
+        if replace_existing:
+            conn.execute("DELETE FROM otvc_codes WHERE house = ?", (cleaned_house,))
+        while len(generated) < count:
+            code = "".join(secrets.choice(OTVC_ALPHABET) for _ in range(length))
+            digest = hash_otvc(code)
+            if digest in seen_hashes:
+                continue
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO otvc_codes (house, code_hash, used) VALUES (?, ?, 0)",
+                (cleaned_house, digest),
+            )
+            if cur.rowcount == 1:
+                seen_hashes.add(digest)
+                generated.append(code)
+        conn.commit()
+    return generated
+
+
+def verify_otvc(house: str, code: str, db_path: Path | str = DB_PATH) -> tuple[bool, str]:
+    cleaned_house = _validate_house(house)
+    cleaned_code = code.strip().upper()
+    if not cleaned_code:
+        return False, "Please enter your voting code."
+    init_db(db_path)
+    digest = hash_otvc(cleaned_code)
+    with get_connection(db_path) as conn:
+        row = conn.execute(
+            "SELECT used FROM otvc_codes WHERE house = ? AND code_hash = ?",
+            (cleaned_house, digest),
+        ).fetchone()
+    if row is None:
+        return False, "Invalid voting code for the selected house."
+    if int(row["used"]) == 1:
+        return False, "This voting code has already been used."
+    return True, "Valid voting code."
+
+
+def get_ballot_structure(house: str, db_path: Path | str = DB_PATH) -> list[dict]:
+    cleaned_house = _validate_house(house)
+    init_db(db_path)
+    ballot_posts: list[dict] = []
+    for post_name in HOUSE_POSTS:
+        post_id = get_post_id(post_name, db_path)
+        if post_id is None:
+            continue
+        candidates = list_candidates(post_id, cleaned_house, db_path)
+        if candidates:
+            ballot_posts.append(
+                {
+                    "post_id": post_id,
+                    "name": post_name,
+                    "is_house_post": True,
+                    "candidates": candidates,
+                }
+            )
+    for post in list_posts(include_house_posts=False, db_path=db_path):
+        candidates = list_candidates(post["id"], None, db_path)
+        if candidates:
+            ballot_posts.append(
+                {
+                    "post_id": post["id"],
+                    "name": post["name"],
+                    "is_house_post": False,
+                    "candidates": candidates,
+                }
+            )
+    return ballot_posts
+
+
+def cast_ballot(
+    house: str,
+    code: str,
+    selections: dict[int, int],
+    db_path: Path | str = DB_PATH,
+) -> None:
+    cleaned_house = _validate_house(house)
+    cleaned_code = code.strip().upper()
+    if not cleaned_code:
+        raise ValueError("Voting code is required.")
+    if not selections:
+        raise ValueError("No ballot selections provided.")
+    init_db(db_path)
+    digest = hash_otvc(cleaned_code)
+    conn = get_connection(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        state = conn.execute(
+            "SELECT value FROM election_state WHERE key = 'status'"
+        ).fetchone()
+        if state and state["value"] != "open":
+            raise ValueError("Election is currently closed.")
+
+        cur = conn.execute(
+            """
+            UPDATE otvc_codes
+            SET used = 1, used_at = CURRENT_TIMESTAMP
+            WHERE house = ? AND code_hash = ? AND used = 0
+            """,
+            (cleaned_house, digest),
+        )
+        if cur.rowcount != 1:
+            existing = conn.execute(
+                "SELECT used FROM otvc_codes WHERE house = ? AND code_hash = ?",
+                (cleaned_house, digest),
+            ).fetchone()
+            if existing is None:
+                raise ValueError("Invalid voting code for the selected house.")
+            raise ValueError("This voting code has already been used.")
+
+        for post_id, candidate_id in selections.items():
+            cand = conn.execute(
+                """
+                SELECT c.id, c.house, p.is_house_post
+                FROM candidates c
+                JOIN posts p ON p.id = c.post_id
+                WHERE c.id = ? AND c.post_id = ?
+                """,
+                (candidate_id, post_id),
+            ).fetchone()
+            if cand is None:
+                raise ValueError("Selected candidate does not match the post.")
+            ballot_house = cleaned_house if int(cand["is_house_post"]) == 1 else None
+            if int(cand["is_house_post"]) == 1 and cand["house"] != cleaned_house:
+                raise ValueError("Selected candidate does not belong to your house.")
+            conn.execute(
+                "INSERT INTO ballots (post_id, house, candidate_id) VALUES (?, ?, ?)",
+                (post_id, ballot_house, candidate_id),
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def get_house_results(house: str, db_path: Path | str = DB_PATH) -> dict:
+    cleaned_house = _validate_house(house)
+    init_db(db_path)
+    results: dict[str, list[dict]] = {}
+    with get_connection(db_path) as conn:
+        for post_name in HOUSE_POSTS:
+            rows = conn.execute(
+                """
+                SELECT c.id, c.name, COUNT(b.id) AS votes
+                FROM candidates c
+                JOIN posts p ON p.id = c.post_id
+                LEFT JOIN ballots b ON b.candidate_id = c.id
+                WHERE p.name = ? AND c.house = ?
+                GROUP BY c.id, c.name
+                ORDER BY votes DESC, c.name ASC
+                """,
+                (post_name, cleaned_house),
+            ).fetchall()
+            results[post_name] = [dict(row) for row in rows]
+        total_row = conn.execute(
+            "SELECT COUNT(*) AS used_count FROM otvc_codes WHERE house = ? AND used = 1",
+            (cleaned_house,),
+        ).fetchone()
+        issued_row = conn.execute(
+            "SELECT COUNT(*) AS issued_count FROM otvc_codes WHERE house = ?",
+            (cleaned_house,),
+        ).fetchone()
+    return {
+        "house": cleaned_house,
+        "posts": results,
+        "turnout": int(total_row["used_count"]),
+        "issued_codes": int(issued_row["issued_count"]),
+    }
+
+
+def get_post_results(post_id: int, db_path: Path | str = DB_PATH) -> dict:
+    init_db(db_path)
+    with get_connection(db_path) as conn:
+        post = conn.execute(
+            "SELECT id, name FROM posts WHERE id = ?", (post_id,)
+        ).fetchone()
+        if post is None:
+            raise ValueError("Post not found.")
+        rows = conn.execute(
+            """
+            SELECT c.id, c.name, COUNT(b.id) AS votes
+            FROM candidates c
+            LEFT JOIN ballots b ON b.candidate_id = c.id
+            WHERE c.post_id = ? AND c.house IS NULL
+            GROUP BY c.id, c.name
+            ORDER BY votes DESC, c.name ASC
+            """,
+            (post_id,),
+        ).fetchall()
+    candidates = [dict(row) for row in rows]
+    return {
+        "post_id": int(post["id"]),
+        "name": post["name"],
+        "candidates": candidates,
+        "total_votes": sum(c["votes"] for c in candidates),
+    }
+
+
+def reset_election_data(db_path: Path | str = DB_PATH) -> None:
+    init_db(db_path)
+    with get_connection(db_path) as conn:
+        conn.execute("DELETE FROM ballots")
+        conn.execute("UPDATE otvc_codes SET used = 0, used_at = NULL")
+        conn.execute(
+            "INSERT OR REPLACE INTO election_state (key, value) VALUES ('status', 'open')"
+        )
+        conn.commit()
