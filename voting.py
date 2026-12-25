@@ -1,327 +1,363 @@
-﻿import tkinter as tk
-import os
+﻿from pathlib import Path
+import tkinter as tk
+
 from tkinter import messagebox
-import sqlite3 as sql
-root=tk.Tk()
-l=root.winfo_screenheight()
-w=root.winfo_screenwidth()
-root.wm_attributes('-fullscreen', 1)
-root.title("Voting Program V.1")
-img=tk.PhotoImage(file="image2.png")
-img2=tk.PhotoImage(file="f.png")
-img3=tk.PhotoImage(file="f2.png")
-root.iconbitmap('icon2.ico')
-background1=tk.Label(root,image=img).place(x=0,y=0,relwidth=1,relheight=1)
-def show():
-    File=open("file.File","r",newline='')
-    List1=[]
-    for x in File:
-        List1.append(x.strip('\n'))
-    File.close()
-    List1.pop(0)
-    return(List1)
-def close():
-    root.destroy()
-def post():
-    connect=sql.connect("data.db")
-    querry=connect.cursor()
-    q="SELECT name FROM sqlite_master WHERE type='table';"
-    querry.execute(q)
-    data=querry.fetchall()
-    List=[]
-    for x in data:
-        List.append(x[0])
-    return List
-    connect.close()
 
-def next():
-    def vote_other():
-        global ask
-        ask=tk.Frame(root,width=800,height=l)
-        background1=tk.Label(ask,image=img3).place(x=0,y=0,relwidth=1,relheight=1)
-        
-        if len(new)!=0:
-            k=0
-            candidate=[]
-            for c in g:
-                candidate.append(c.get())
-            y=10
-            for x in new:
-                lab=tk.Label(ask,text="You Have selected {} for the Post of {}".format(candidate[k],x),font=("Arial Black",13),bg="grey",fg="white")
-                lab.place(x=10,y="{}".format(y))
-                k=k+1
-                y=y+40
-            if len(List_captain_Final)!=0 and len(List_Vice_captain_Final)!=0:
-                info=tk.Label(ask,text="You have selected {} for the post of House Captain".format(Captain.get()),font=("Arial Black",13),bg="grey",fg="white")
-                info.place(x=10,y=y+40)
-                info2=tk.Label(ask,text="You have selected {} for the post of House Vice Captain".format(Vice_Captain.get()),font=("Arial Black",13),bg="grey",fg="white")
-                info2.place(x=10,y=y+80)
-            elif len(List_captain_Final)!=0:
-                info=tk.Label(ask,text="You have selected {} for the post of House Captain".format(Captain.get()),font=("Arial Black",13),bg="grey",fg="white")
-                info.place(x=10,y=y+40)
-            elif len(List_Vice_captain_Final)!=0:
-                info2=tk.Label(ask,text="You have selected {} for the post of House Vice Captain".format(Vice_Captain.get()),font=("Arial Black",13),bg="grey",fg="white")
-                info2.place(x=10,y=y+80)
-            else:
+
+from database import DB_PATH, HOUSES, init_db
+from services import cast_ballot, get_ballot_structure, verify_otvc
+
+BASE_DIR = Path(__file__).resolve().parent
+HOUSE_COLORS = {
+    "yellow": ("#facc15", "#111827"),
+    "green": ("#15803d", "#ffffff"),
+    "red": ("#b91c1c", "#ffffff"),
+    "blue": ("#1d4ed8", "#ffffff"),
+}
+
+
+class VotingKioskApp:
+    def __init__(self, root: tk.Tk, db_path: Path | str = DB_PATH) -> None:
+        self.root = root
+        self.db_path = db_path
+        init_db(self.db_path)
+
+        self.root.title("VoteMate Kiosk")
+        self.root.geometry("960x700")
+        self.root.minsize(820, 620)
+        self.root.configure(bg="#0f172a")
+        self._load_assets()
+
+        self.house_var = tk.StringVar(value=HOUSES[0])
+        self.code_var = tk.StringVar()
+        self.verified_house: str | None = None
+        self.verified_code: str | None = None
+        self.ballot_posts: list[dict] = []
+        self.selection_vars: dict[int, tk.IntVar] = {}
+
+        self.container = tk.Frame(self.root, bg="#0f172a")
+        self.container.pack(fill=tk.BOTH, expand=True)
+
+        self._build_entry_screen()
+        self.root.bind("<Escape>", self._confirm_exit)
+        self.root.protocol("WM_DELETE_WINDOW", self._confirm_exit)
+
+    def _load_assets(self) -> None:
+        icon_path = BASE_DIR / "icon2.ico"
+        if icon_path.exists():
+            try:
+                self.root.iconbitmap(str(icon_path))
+            except tk.TclError:
                 pass
-            btn3=tk.Button(ask,text="Vote",width=50,height=6,font=5,command=vote)
-            btn3.place(x=150,y=500)
-            btn4=tk.Button(ask,text="Back",width=50,height=6,font=5,command=lambda:destroy(ask))
-            btn4.place(x=150,y=650)
-            p2=(int('{}'.format(w))/2)-400
-            ask.place(x='{}'.format(p2),y=0)
 
-                
-        else:
-            y=10
-            if len(List_captain_Final)!=0 and len(List_Vice_captain_Final)!=0:
-                info=tk.Label(ask,text="You have selected {} for the post of House Captain".format(Captain.get()),font=("Arial Black",13),bg="grey",fg="white")
-                info.place(x=10,y=y+40)
-                info2=tk.Label(ask,text="You have selected {} for the post of House Vice Captain".format(Vice_Captain.get()),font=("Arial Black",13),bg="grey",fg="white")
-                info2.place(x=10,y=y+80)
-                btn3=tk.Button(ask,text="Vote",width=50,height=6,font=5,command=vote)
-                btn3.place(x=150,y=500)
-                btn4=tk.Button(ask,text="Back",width=50,height=6,font=5,command=lambda:destroy(ask))
-                btn4.place(x=150,y=650)
-                p2=(int('{}'.format(w))/2)-400
-                ask.place(x='{}'.format(p2),y=0)
-            elif len(List_captain_Final)!=0:
-                info=tk.Label(ask,text="You have selected {} for the post of House Captain".format(Captain.get()),font=("Arial Black",13),bg="grey",fg="white")
-                info.place(x=10,y=y+40)
-                btn3=tk.Button(ask,text="Vote",width=50,height=6,font=5,command=vote)
-                btn3.place(x=150,y=500)
-                btn4=tk.Button(ask,text="Back",width=50,height=6,font=5,command=lambda:destroy(ask))
-                btn4.place(x=150,y=650)
-                p2=(int('{}'.format(w))/2)-400
-                ask.place(x='{}'.format(p2),y=0)
-            elif len(List_Vice_captain_Final)!=0:
-                info2=tk.Label(ask,text="You have selected {} for the post of House Vice Captain".format(Vice_Captain.get()),font=("Arial Black",13),bg="grey",fg="white")
-                info2.place(x=10,y=y+80)
-                btn3=tk.Button(ask,text="Vote",width=50,height=6,font=5,command=vote)
-                btn3.place(x=150,y=500)
-                btn4=tk.Button(ask,text="Back",width=50,height=6,font=5,command=lambda:destroy(ask))
-                btn4.place(x=150,y=650)
-                p2=(int('{}'.format(w))/2)-400
-                ask.place(x='{}'.format(p2),y=0)
-            else:
-                t='Nothing here! please add some candidate'
-                warning(t)
-                
-        
+    def _clear_container(self) -> None:
+        for child in self.container.winfo_children():
+            child.destroy()
 
-    global new   
-    global g
-    global fr
-    candidate=[]
-    connect=sql.connect("data.db")
-    querry=connect.cursor()
-    fr=tk.Frame(root,width=500,height=l)
-    background3=tk.Label(fr,image=img2).place(x=0,y=0,relwidth=1,relheight=1)
-    other=tk.Frame(fr,bg="Black")
-    List=post()
-    g=[]
-    new=[]
-    if len(List)!=0:
-        for x in List:
-            q="select candidate_name from {}".format(x)
-            querry.execute(q)
-            data=querry.fetchall()
-            a="List_"+"{}".format(x)
-            a=[]
-            for y in data:
-                a.append(y[0])   
-            if len(a)!=0:
-                label4=tk.Label(other,text="Select "+"{}".format(x),width=23,height=1,font=20,bg="Pink")
-                label4.pack(fill=tk.X)   
-                option_c=a
-                b="{}".format(x)
-                b=tk.StringVar(other)
-                b.set(option_c[0])
-                d="sel_"+"{}".format(x)
-                d=tk.OptionMenu(other,b,*option_c)
-                d.config(width=20,height=2)
-                d.pack(fill=tk.X)
-                g.append(b)
-                label5=tk.Label(other,image=img2,width=23,height=20)
-                label5.pack(fill=tk.X)
-                new.append(x)
-            else:
-                pass
-        close_btn=tk.Button(other,text="Cancel",width=20,font=10,command=lambda:destroy(fr))
-        close_btn.pack(side=tk.BOTTOM,fill=tk.X)
-        label7=tk.Label(other,image=img2,width=23,height=20)
-        label7.pack(side=tk.BOTTOM,fill=tk.X)
-        vote_btn2=tk.Button(other,text="Next",width=20,height=3,font=10,command=vote_other)
-        vote_btn2.pack(side=tk.BOTTOM,fill=tk.X)
-        other.place(x=140,y=10)
-    else:
-        vote_other()
-        destroy(fr)
-    
-   
-    
-    p1=(int('{}'.format(w))/2)-250
-    fr.place(x='{}'.format(p1),y=0)
+    def _build_entry_screen(self) -> None:
+        self._clear_container()
+        self.verified_house = None
+        self.verified_code = None
+        self.ballot_posts = []
+        self.selection_vars = {}
+        self.code_var.set("")
+
+        header = tk.Label(
+            self.container,
+            text="VoteMate — Student Voting Kiosk",
+            font=("Segoe UI", 22, "bold"),
+            bg="#1e293b",
+            fg="#f8fafc",
+            pady=18,
+        )
+        header.pack(fill=tk.X)
+
+        card = tk.Frame(self.container, bg="#1e293b", padx=40, pady=32)
+        card.place(relx=0.5, rely=0.52, anchor=tk.CENTER)
+
+        tk.Label(
+            card,
+            text="Select Your House",
+            font=("Segoe UI", 13, "bold"),
+            bg="#1e293b",
+            fg="#e2e8f0",
+        ).pack(anchor=tk.W, pady=(0, 6))
+
+        house_menu = tk.OptionMenu(
+            card,
+            self.house_var,
+            *HOUSES,
+            command=lambda _: self._update_house_banner(),
+        )
+        house_menu.config(
+            font=("Segoe UI", 12),
+            width=24,
+            bg="#f8fafc",
+            fg="#0f172a",
+            highlightthickness=0,
+        )
+        house_menu.pack(fill=tk.X, pady=(0, 14))
+
+        self.house_banner = tk.Label(
+            card,
+            text="",
+            font=("Segoe UI", 11, "bold"),
+            pady=8,
+        )
+        self.house_banner.pack(fill=tk.X, pady=(0, 20))
+        self._update_house_banner()
+
+        tk.Label(
+            card,
+            text="Enter One-Time Voting Code (OTVC)",
+            font=("Segoe UI", 13, "bold"),
+            bg="#1e293b",
+            fg="#e2e8f0",
+        ).pack(anchor=tk.W, pady=(0, 6))
+
+        code_entry = tk.Entry(
+            card,
+            textvariable=self.code_var,
+            font=("Consolas", 16),
+            justify=tk.CENTER,
+            width=22,
+        )
+        code_entry.pack(fill=tk.X, ipady=6, pady=(0, 18))
+        code_entry.focus_set()
+        code_entry.bind("<Return>", lambda _: self._verify_and_continue())
+
+        tk.Button(
+            card,
+            text="Continue to Ballot",
+            font=("Segoe UI", 12, "bold"),
+            bg="#2563eb",
+            fg="#ffffff",
+            activebackground="#1d4ed8",
+            activeforeground="#ffffff",
+            relief=tk.FLAT,
+            pady=10,
+            command=self._verify_and_continue,
+        ).pack(fill=tk.X)
+
+        tk.Label(
+            self.container,
+            text="Your vote is anonymous and your code is only marked used after you confirm.",
+            font=("Segoe UI", 10),
+            bg="#0f172a",
+            fg="#94a3b8",
+            pady=14,
+        ).pack(side=tk.BOTTOM, fill=tk.X)
+
+    def _update_house_banner(self) -> None:
+        house = self.house_var.get()
+        bg, fg = HOUSE_COLORS.get(house, ("#334155", "#f8fafc"))
+        self.house_banner.config(
+            text=f"Voting for {house.capitalize()} House",
+            bg=bg,
+            fg=fg,
+        )
+
+    def _verify_and_continue(self) -> None:
+        house = self.house_var.get()
+        code = self.code_var.get().strip().upper()
+        ok, message = verify_otvc(house, code, self.db_path)
+        if not ok:
+            messagebox.showwarning("Invalid Code", message, parent=self.root)
+            self.code_var.set("")
+            return
+
+        ballot_posts = get_ballot_structure(house, self.db_path)
+        if not ballot_posts:
+            messagebox.showinfo(
+                "No Candidates",
+                "No candidates are currently configured for this house.",
+                parent=self.root,
+            )
+            return
+
+        self.verified_house = house
+        self.verified_code = code
+        self.ballot_posts = ballot_posts
+        self._build_ballot_screen()
+
+    def _build_ballot_screen(self) -> None:
+        self._clear_container()
+        house = self.verified_house or ""
+        bg, fg = HOUSE_COLORS.get(house, ("#334155", "#f8fafc"))
+
+        tk.Label(
+            self.container,
+            text=f"{house.capitalize()} House Ballot",
+            font=("Segoe UI", 20, "bold"),
+            bg=bg,
+            fg=fg,
+            pady=14,
+        ).pack(fill=tk.X)
+
+        body = tk.Frame(self.container, bg="#0f172a", padx=48, pady=24)
+        body.pack(fill=tk.BOTH, expand=True)
+
+        self.selection_vars = {}
+        for post in self.ballot_posts:
+            section = tk.LabelFrame(
+                body,
+                text=post["name"],
+                font=("Segoe UI", 12, "bold"),
+                bg="#1e293b",
+                fg="#f8fafc",
+                padx=16,
+                pady=10,
+            )
+            section.pack(fill=tk.X, pady=8)
+
+            var = tk.IntVar(value=post["candidates"][0]["id"])
+            self.selection_vars[post["post_id"]] = var
+
+            for candidate in post["candidates"]:
+                tk.Radiobutton(
+                    section,
+                    text=candidate["name"],
+                    variable=var,
+                    value=candidate["id"],
+                    font=("Segoe UI", 11),
+                    bg="#1e293b",
+                    fg="#e2e8f0",
+                    selectcolor="#0f172a",
+                    activebackground="#1e293b",
+                    activeforeground="#f8fafc",
+                    anchor=tk.W,
+                ).pack(fill=tk.X, pady=2)
+
+        actions = tk.Frame(self.container, bg="#0f172a", padx=48, pady=18)
+        actions.pack(fill=tk.X, side=tk.BOTTOM)
+
+        tk.Button(
+            actions,
+            text="Cancel",
+            font=("Segoe UI", 11),
+            bg="#475569",
+            fg="#ffffff",
+            relief=tk.FLAT,
+            width=16,
+            pady=8,
+            command=self._build_entry_screen,
+        ).pack(side=tk.LEFT)
+
+        tk.Button(
+            actions,
+            text="Review Selections",
+            font=("Segoe UI", 11, "bold"),
+            bg="#2563eb",
+            fg="#ffffff",
+            relief=tk.FLAT,
+            width=20,
+            pady=8,
+            command=self._build_confirm_screen,
+        ).pack(side=tk.RIGHT)
+
+    def _build_confirm_screen(self) -> None:
+        self._clear_container()
+        tk.Label(
+            self.container,
+            text="Confirm Your Ballot",
+            font=("Segoe UI", 20, "bold"),
+            bg="#1e293b",
+            fg="#f8fafc",
+            pady=14,
+        ).pack(fill=tk.X)
+
+        card = tk.Frame(self.container, bg="#1e293b", padx=36, pady=24)
+        card.place(relx=0.5, rely=0.5, anchor=tk.CENTER)
+
+        for post in self.ballot_posts:
+            selected_id = self.selection_vars[post["post_id"]].get()
+            selected_name = next(
+                (c["name"] for c in post["candidates"] if c["id"] == selected_id),
+                "Unknown",
+            )
+            row = tk.Frame(card, bg="#1e293b")
+            row.pack(fill=tk.X, pady=6)
+            tk.Label(
+                row,
+                text=f"{post['name']}:",
+                font=("Segoe UI", 12, "bold"),
+                bg="#1e293b",
+                fg="#94a3b8",
+                width=22,
+                anchor=tk.W,
+            ).pack(side=tk.LEFT)
+            tk.Label(
+                row,
+                text=selected_name,
+                font=("Segoe UI", 12),
+                bg="#1e293b",
+                fg="#f8fafc",
+                anchor=tk.W,
+            ).pack(side=tk.LEFT)
+
+        btn_row = tk.Frame(card, bg="#1e293b", pady=18)
+        btn_row.pack(fill=tk.X)
+
+        tk.Button(
+            btn_row,
+            text="Back",
+            font=("Segoe UI", 11),
+            bg="#475569",
+            fg="#ffffff",
+            relief=tk.FLAT,
+            width=14,
+            pady=8,
+            command=self._build_ballot_screen,
+        ).pack(side=tk.LEFT, padx=(0, 12))
+
+        tk.Button(
+            btn_row,
+            text="Submit Vote",
+            font=("Segoe UI", 11, "bold"),
+            bg="#16a34a",
+            fg="#ffffff",
+            relief=tk.FLAT,
+            width=18,
+            pady=8,
+            command=self._submit_ballot,
+        ).pack(side=tk.RIGHT)
+
+    def _submit_ballot(self) -> None:
+        if not self.verified_house or not self.verified_code:
+            self._build_entry_screen()
+            return
+        selections = {
+            post_id: var.get() for post_id, var in self.selection_vars.items()
+        }
+        try:
+            cast_ballot(
+                self.verified_house,
+                self.verified_code,
+                selections,
+                self.db_path,
+            )
+        except ValueError as exc:
+            messagebox.showerror("Vote Rejected", str(exc), parent=self.root)
+            self._build_entry_screen()
+            return
+
+        messagebox.showinfo(
+            "Vote Recorded",
+            "Thank you! Your vote has been recorded anonymously.",
+            parent=self.root,
+        )
+        self._build_entry_screen()
+
+    def _confirm_exit(self, _event: tk.Event | None = None) -> None:
+        if messagebox.askyesno("Quit", "Exit the voting kiosk?", parent=self.root):
+            self.root.destroy()
 
 
+def main() -> None:
+    root = tk.Tk()
+    VotingKioskApp(root)
+    root.mainloop()
 
 
-
-
-
-
-
-connect1=sql.connect("vote.db")
-querry1=connect1.cursor()
-connect2=sql.connect("candidate.db")
-querry2=connect2.cursor()
-connect3=sql.connect("code.db")
-querry3=connect3.cursor()
-house_list=['yellow','red','blue','green']
-length1=len(house_list)
-y1=0
-for x in ["voted_for_red","voted_for_blue","voted_for_green","voted_for_yellow"]:
-    z="DELETE FROM {}".format(x)
-    querry3.execute(z)
-    connect3.commit()
-    
-for x in range(0,length1):
-    name="candidates_for_{}".format(house_list[y1])
-    z="SELECT House_Captain FROM {} WHERE House_Captain NOT LIKE 'None'".format(name)
-    querry2.execute(z)
-    List_captain=querry2.fetchall()
-    List_captain_Final=[]
-    for x in List_captain:
-        for y in x:
-            List_captain_Final.append(y)
-    #(List_captain_Final)
-    z="SELECT House_Vice_Captain FROM {} WHERE House_Vice_Captain NOT LIKE 'None'".format(name)
-    querry2.execute(z)
-    List_Vice_captain=querry2.fetchall()
-    List_Vice_captain_Final=[]
-    for x in List_Vice_captain:
-        for y in x:
-            List_Vice_captain_Final.append(y)
-    #(List_Vice_captain_Final)
-
-    z="DROP TABLE IF EXISTS vote_for_captain_{}".format(house_list[y1])
-    querry1.execute(z)
-    connect1.commit()
-    z="DROP TABLE IF EXISTS vote_for_vice_captain_{}".format(house_list[y1])
-    querry1.execute(z)
-    connect1.commit()
-    z="create table vote_for_captain_{} (none text DEFAULT 0)".format(house_list[y1])
-    querry1.execute(z)
-    connect1.commit()
-    z="create table vote_for_vice_captain_{} (none text DEFAULT 0)".format(house_list[y1])
-    querry1.execute(z)
-    connect1.commit()
-    length=len(List_Vice_captain_Final)
-    n=0
-    for x in range(0,length):
-        z="ALTER TABLE vote_for_vice_captain_{} ADD {} text DEFAULT 0".format(house_list[y1],List_Vice_captain_Final[n])
-        querry1.execute(z)
-        connect1.commit()
-        z="INSERT INTO vote_for_vice_captain_{}({}) VAlUES (0)".format(house_list[y1],List_Vice_captain_Final[n])
-        querry1.execute(z)
-        connect1.commit()
-        n=n+1
-
-    length=len(List_captain_Final)
-    #(length)
-    n=0
-    for x in range(0,length):
-        z="ALTER TABLE vote_for_captain_{} ADD {} text DEFAULT 0".format(house_list[y1],List_captain_Final[n])
-        querry1.execute(z)
-        connect1.commit()
-        z="INSERT INTO vote_for_captain_{}({}) VAlUES (0)".format(house_list[y1],List_captain_Final[n])
-        querry1.execute(z)
-        connect1.commit()
-        n=n+1
-    y1=y1+1
-connect=sql.connect("data.db")
-querry=connect.cursor()
-List=post()
-for x in List:
-    z="UPDATE {} SET Votes = 0".format(x)
-    querry.execute(z)
-    connect.commit()
-connect.close()
-
-
-def alt_f4(event):
-    global pressed_f4
-    #('Alt-F4 pressed')
-    pressed_f4 = True
-
-global vote_btn
-
-def destroy(frame):
-    frame.destroy()
-def vote():
-    connect=sql.connect("vote.db")
-    querry=connect.cursor()
-    if len(List_captain_Final)!=0 and len(List_Vice_captain_Final)!=0:
-        house_captain=Captain.get()
-        house_vice_captain=Vice_Captain.get()
-        z="UPDATE vote_for_vice_captain_{} SET {} = {}+1 ".format(tkvarq.get(),house_vice_captain,house_vice_captain)
-        querry.execute(z)
-        connect.commit()
-        z="UPDATE vote_for_captain_{} SET {} = {}+1 ".format(tkvarq.get(),house_captain,house_captain)
-        querry.execute(z)
-        connect.commit()
-        sel_Captain.destroy()
-        sel_Vice_Captain.destroy()
-        lc.destroy()
-        lvc.destroy()
-
-    elif len(List_captain_Final)!=0:
-        house_captain=Captain.get()
-        z="UPDATE vote_for_captain_{} SET {} = {}+1 ".format(tkvarq.get(),house_captain,house_captain)
-        querry.execute(z)
-        connect.commit()
-        sel_Captain.destroy()
-        lc.destroy()
-    elif len(List_Vice_captain_Final)!=0:
-        house_vice_captain=Vice_Captain.get()
-        z="UPDATE vote_for_vice_captain_{} SET {} = {}+1 ".format(tkvarq.get(),house_vice_captain,house_vice_captain)
-        querry.execute(z)
-        connect.commit()
-        lvc.destroy()
-        sel_Vice_Captain.destroy()
-
-    else:
-        pass
-
-
-    
-        
-    List=post()
-    if len(List)!=0:
-        connect=sql.connect("data.db")
-        querry=connect.cursor()
-        candidate=[]
-        
-        for c in g:
-            candidate.append(c.get())
-        n=0  
-        for x in new:
-            y=candidate[n]
-            z="UPDATE {} SET Votes = Votes+1 WHERE candidate_name='{}'".format(x,y)
-            querry.execute(z)
-            connect.commit()
-            n=n+1
-        connect.close()
-        t="You have SUCCESSFULLY VOTED!"
-        warning(t)
-        code.delete(0, 'end')
-        vote_btn.destroy()
-        destroy(fr)
-        destroy(ask)
-    else:
-        t="You have SUCCESSFULLY VOTED!"
-        warning(t)
-        code.delete(0, 'end')
-        vote_btn.destroy()
-        destroy(fr)
-        destroy(ask)
+if __name__ == "__main__":
+    main()
