@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+env/
+
+# Local SQLite databases & generated voting codes
+*.db
+*.sqlite
+*.sqlite3
+codes/
+code_for_*.txt
+
+# Runtime / session scratch files
+user.docx
+attempt.docx
+file.File
+data.csv
+
+# IDE / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+.boycot
