@@ -105,6 +105,8 @@ Here is how all the pieces of VoteMate talk to each other (also available as an 
 
 ## Building Portable Windows `.exe` Files
 
+> **Platform note:** The pre-built `.exe` binaries are for **Windows**. The Python source code itself also runs on **Linux** and **macOS** (using Python 3 with `tkinter`), though build instructions for those platforms are not included here.
+
 If you want to run VoteMate on school PCs without installing Python:
 
 ```powershell
@@ -120,3 +122,14 @@ pyinstaller --noconsole --onefile --icon=icon2.ico --name VoteMateKiosk `
 ```
 
 Copy `VoteMateAdmin.exe` and `VoteMateKiosk.exe` from `dist\` to the Admin PC, and only `VoteMateKiosk.exe` to any extra booth laptops.
+
+---
+
+
+## How I Used AI
+
+I wanted to be honest about where AI helped me while building **VoteMate**:
+
+- **Tech stack & library research:** Asking which Python libraries would work best for a desktop app, local database, and image handling (like `tkinter`, `sqlite3`, and `Pillow`).
+- **Packaging as `.exe`:** Learning how to use **PyInstaller** commands to bundle the app and its images into portable Windows `.exe` files.
+- **Understanding syntax & how things work:** Getting simple explanations for tricky syntax or error messages while reading the **official documentation** for Python, Tkinter, SQLite, and PyInstaller.
