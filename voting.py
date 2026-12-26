@@ -34,6 +34,25 @@ from ui_utils import (
 )
 
 BASE_DIR = Path(__file__).resolve().parent
+CONFIG_PATH = BASE_DIR / "kiosk_config.json"
+
+
+def _load_kiosk_config() -> dict:
+    try:
+        data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_kiosk_config(mode: str, server_url: str, kiosk_id: str) -> None:
+    try:
+        CONFIG_PATH.write_text(
+            json.dumps({"mode": mode, "server_url": server_url, "kiosk_id": kiosk_id}, indent=2),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
 
 
 class _KioskBackend:
@@ -223,6 +242,7 @@ class VotingKioskApp:
     def _build_booth_login_screen(self) -> None:
         self._clear_container()
         self.locked_active = False
+        saved = _load_kiosk_config()
 
         card = tk.Frame(self.container, bg=BG_CARD, padx=40, pady=30)
         card.place(relx=0.5, rely=0.5, anchor=tk.CENTER)
@@ -235,22 +255,68 @@ class VotingKioskApp:
             fg=FG_PRIMARY,
         ).pack(pady=(0, 16))
 
-        mode_var = tk.StringVar(value="local")
-        server_var = tk.StringVar(value="http://127.0.0.1:8080")
-        kiosk_id_var = tk.StringVar()
+        mode_var = tk.StringVar(value=str(saved.get("mode", "local")))
+        server_var = tk.StringVar(value=str(saved.get("server_url", "http://127.0.0.1:8080")))
+        kiosk_id_var = tk.StringVar(value=str(saved.get("kiosk_id", "")))
         password_var = tk.StringVar()
+        show_pw_var = tk.BooleanVar(value=False)
 
         mode_row = tk.Frame(card, bg=BG_CARD)
         mode_row.pack(fill=tk.X, pady=(0, 10))
         tk.Radiobutton(
-            mode_row, text="Local DB", variable=mode_var, value="local", bg=BG_CARD, fg="#e2e8f0", selectcolor=BG_DARK
+            mode_row,
+            text="Local DB",
+            variable=mode_var,
+            value="local",
+            bg=BG_CARD,
+            fg="#e2e8f0",
+            selectcolor=BG_DARK,
+            command=lambda: sync_mode(),
         ).pack(side=tk.LEFT, padx=(0, 16))
         tk.Radiobutton(
-            mode_row, text="LAN Server", variable=mode_var, value="lan", bg=BG_CARD, fg="#e2e8f0", selectcolor=BG_DARK
+            mode_row,
+            text="LAN Server",
+            variable=mode_var,
+            value="lan",
+            bg=BG_CARD,
+            fg="#e2e8f0",
+            selectcolor=BG_DARK,
+            command=lambda: sync_mode(),
         ).pack(side=tk.LEFT)
 
         tk.Label(card, text="Server URL (LAN mode)", bg=BG_CARD, fg=FG_MUTED, font=("Segoe UI", 10)).pack(anchor=tk.W)
-        tk.Entry(card, textvariable=server_var, font=("Segoe UI", 11), width=30).pack(fill=tk.X, ipady=3, pady=(2, 10))
+        url_row = tk.Frame(card, bg=BG_CARD)
+        url_row.pack(fill=tk.X, pady=(2, 10))
+        url_entry = tk.Entry(url_row, textvariable=server_var, font=("Segoe UI", 11), width=24)
+        url_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=3, padx=(0, 6))
+
+        def test_connection() -> None:
+            url = server_var.get().strip().rstrip("/")
+            temp = _KioskBackend(url, self.db_path)
+            status, _body = temp._http("GET", "/api/ping")
+            if status == 200:
+                self.toast.show("Server reachable!", kind="success")
+            else:
+                self.toast.show("Cannot reach server. Check URL and firewall.", kind="error", duration_ms=3500)
+
+        test_btn = tk.Button(
+            url_row,
+            text="Test",
+            bg="#475569",
+            fg="#ffffff",
+            relief=tk.FLAT,
+            padx=10,
+            cursor="hand2",
+            command=test_connection,
+        )
+        test_btn.pack(side=tk.RIGHT)
+
+        def sync_mode() -> None:
+            state = tk.NORMAL if mode_var.get() == "lan" else tk.DISABLED
+            url_entry.config(state=state)
+            test_btn.config(state=state)
+
+        sync_mode()
 
         tk.Label(card, text="Kiosk Booth ID", bg=BG_CARD, fg="#e2e8f0", font=("Segoe UI", 11)).pack(anchor=tk.W)
         id_entry = tk.Entry(card, textvariable=kiosk_id_var, font=("Segoe UI", 12), width=30)
@@ -259,13 +325,25 @@ class VotingKioskApp:
 
         tk.Label(card, text="Booth Password", bg=BG_CARD, fg="#e2e8f0", font=("Segoe UI", 11)).pack(anchor=tk.W)
         pw_entry = tk.Entry(card, textvariable=password_var, font=("Segoe UI", 12), show="*", width=30)
-        pw_entry.pack(fill=tk.X, ipady=4, pady=(2, 8))
+        pw_entry.pack(fill=tk.X, ipady=4, pady=(2, 4))
+
+        tk.Checkbutton(
+            card,
+            text="Show password",
+            variable=show_pw_var,
+            bg=BG_CARD,
+            fg=FG_MUTED,
+            selectcolor=BG_DARK,
+            activebackground=BG_CARD,
+            command=lambda: pw_entry.config(show="" if show_pw_var.get() else "*"),
+        ).pack(anchor=tk.W, pady=(0, 6))
 
         err = tk.Label(card, text="", bg=BG_CARD, fg="#f87171", font=("Segoe UI", 10), height=1)
         err.pack(fill=tk.X, pady=(0, 10))
 
         def connect() -> None:
-            url = server_var.get().strip() if mode_var.get() == "lan" else None
+            mode = mode_var.get()
+            url = server_var.get().strip() if mode == "lan" else None
             self.backend = _KioskBackend(url, self.db_path)
             ok, state, message = self.backend.login(kiosk_id_var.get(), password_var.get())
             if not ok:
@@ -273,6 +351,7 @@ class VotingKioskApp:
                 self.toast.show(message, kind="warning")
                 password_var.set("")
                 return
+            _save_kiosk_config(mode, server_var.get().strip(), kiosk_id_var.get().strip())
             if state == "active":
                 self.locked_active = True
                 self._build_unlock_screen()
@@ -422,6 +501,17 @@ class VotingKioskApp:
             bg=BG_CARD,
             fg=FG_PRIMARY,
         ).pack(side=tk.LEFT)
+        mode_text = "LAN Connected" if self.backend.server_url else "Local Mode"
+        mode_bg = ACCENT_GREEN if self.backend.server_url else "#475569"
+        tk.Label(
+            header,
+            text=mode_text,
+            font=("Segoe UI", 9, "bold"),
+            bg=mode_bg,
+            fg="#ffffff",
+            padx=8,
+            pady=3,
+        ).pack(side=tk.LEFT, padx=(12, 0))
         tk.Label(
             header,
             text="F11: Fullscreen  |  Esc: Exit (Password)",

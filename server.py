@@ -2,6 +2,7 @@ from collections import defaultdict, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import socket
 import threading
 import time
 
@@ -82,6 +83,9 @@ def _make_handler(db_path: Path | str):
             return kiosk_id
 
         def do_GET(self) -> None:
+            if self.path == "/api/ping":
+                self._send_json(200, {"ok": True})
+                return
             if self.path == "/api/election/status":
                 kiosk_id = self._require_kiosk()
                 if kiosk_id is None:
@@ -204,6 +208,15 @@ def _make_handler(db_path: Path | str):
             self._send_json(404, {"error": "Not found."})
 
     return KioskAPIHandler
+
+
+def get_local_lan_ip() -> str:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("8.8.8.8", 80))
+            return sock.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
 
 
 def start_server(

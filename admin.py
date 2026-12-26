@@ -6,7 +6,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from auth import Session, authenticate, can_manage_house, change_password
 from database import DB_PATH, HOUSES, HOUSE_POSTS, init_db
-from server import start_server
+from server import get_local_lan_ip, start_server
 from services import (
     add_candidate,
     create_post,
@@ -767,6 +767,7 @@ class AdminPortalApp:
         server_frame.pack(fill=tk.X, pady=(0, 12))
 
         port_var = tk.StringVar(value="8080")
+        lan_url_var = tk.StringVar(value="")
         server_status_label = tk.Label(
             server_frame,
             text="",
@@ -777,9 +778,21 @@ class AdminPortalApp:
 
         def refresh_server_label() -> None:
             if self._server is not None:
-                server_status_label.config(text=f"Running on 0.0.0.0:{self._server_port}", fg="#4ade80")
+                url = f"http://{get_local_lan_ip()}:{self._server_port}"
+                lan_url_var.set(url)
+                server_status_label.config(text=f"Running — {url}", fg="#4ade80")
             else:
+                lan_url_var.set("")
                 server_status_label.config(text="Stopped", fg=FG_MUTED)
+
+        def copy_url() -> None:
+            url = lan_url_var.get()
+            if not url:
+                self.toast.show("Start the server first to copy its URL.", kind="warning")
+                return
+            self.root.clipboard_clear()
+            self.root.clipboard_append(url)
+            self.toast.show(f"Copied {url}", kind="success")
 
         def start_srv() -> None:
             if self._server is not None:
@@ -807,7 +820,10 @@ class AdminPortalApp:
             side=tk.LEFT, padx=(0, 6)
         )
         tk.Button(server_frame, text="Stop Server", bg=ACCENT_RED, fg="#ffffff", relief=tk.FLAT, cursor="hand2", command=stop_srv).pack(
-            side=tk.LEFT, padx=(0, 14)
+            side=tk.LEFT, padx=(0, 8)
+        )
+        tk.Button(server_frame, text="Copy URL", bg="#475569", fg="#ffffff", relief=tk.FLAT, cursor="hand2", command=copy_url).pack(
+            side=tk.LEFT, padx=(0, 12)
         )
         server_status_label.pack(side=tk.LEFT)
         refresh_server_label()
