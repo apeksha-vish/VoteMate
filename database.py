@@ -56,8 +56,20 @@ def init_db(db_path: Path | str = DB_PATH) -> None:
                 house TEXT CHECK (house IN ('yellow', 'red', 'blue', 'green') OR house IS NULL),
                 candidate_id INTEGER NOT NULL,
                 cast_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                prev_hash TEXT NOT NULL DEFAULT '',
+                record_hash TEXT NOT NULL DEFAULT '',
                 FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE,
                 FOREIGN KEY (candidate_id) REFERENCES candidates(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS kiosks (
+                kiosk_id TEXT PRIMARY KEY,
+                password_hash TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+                state TEXT NOT NULL DEFAULT 'idle' CHECK (state IN ('idle', 'active', 'locked')),
+                exit_password_hash TEXT,
+                session_token_hash TEXT,
+                last_seen TEXT
             );
 
             CREATE TABLE IF NOT EXISTS election_state (
@@ -66,6 +78,14 @@ def init_db(db_path: Path | str = DB_PATH) -> None:
             );
             """
         )
+
+        ballot_cols = {
+            row["name"] for row in conn.execute("PRAGMA table_info(ballots)").fetchall()
+        }
+        if "prev_hash" not in ballot_cols:
+            conn.execute("ALTER TABLE ballots ADD COLUMN prev_hash TEXT NOT NULL DEFAULT ''")
+        if "record_hash" not in ballot_cols:
+            conn.execute("ALTER TABLE ballots ADD COLUMN record_hash TEXT NOT NULL DEFAULT ''")
 
         for post_name in HOUSE_POSTS:
             conn.execute(
