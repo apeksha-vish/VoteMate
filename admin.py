@@ -6,6 +6,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from auth import Session, authenticate, can_manage_house, change_password
 from database import DB_PATH, HOUSES, HOUSE_POSTS, init_db
+from server import start_server
 from services import (
     add_candidate,
     create_post,
@@ -18,9 +19,13 @@ from services import (
     get_post_id,
     get_post_results,
     list_candidates,
+    list_kiosks,
     list_posts,
+    register_kiosk,
     reset_election_data,
     set_election_status,
+    set_kiosk_enabled,
+    verify_ballot_integrity,
 )
 from ui_utils import (
     ACCENT_AMBER,
@@ -74,10 +79,27 @@ class AdminPortalApp:
         self.toast = Toast(self.root)
         self.session: Session | None = None
         self.status_btn: tk.Button | None = None
+        self._server = None
+        self._server_port: int | None = None
         self.container = tk.Frame(self.root, bg=BG_DARK)
         self.container.pack(fill=tk.BOTH, expand=True)
 
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._show_login()
+
+    def _on_close(self) -> None:
+        self._stop_server()
+        self.root.destroy()
+
+    def _stop_server(self) -> None:
+        if self._server is not None:
+            try:
+                self._server.shutdown()
+                self._server.server_close()
+            except OSError:
+                pass
+            self._server = None
+            self._server_port = None
 
     def _clear(self) -> None:
         for child in self.container.winfo_children():
@@ -232,6 +254,7 @@ class AdminPortalApp:
         self._build_results_tab(notebook)
         if self.session.role == "superadmin":
             self._build_posts_tab(notebook)
+            self._build_kiosks_tab(notebook)
         self._build_settings_tab(notebook)
 
     def _refresh_status_button(self) -> None:
@@ -727,6 +750,168 @@ class AdminPortalApp:
             side=tk.LEFT
         )
         refresh_posts()
+
+    def _build_kiosks_tab(self, notebook: ttk.Notebook) -> None:
+        tab = tk.Frame(notebook, bg=BG_DARK, padx=16, pady=16)
+        notebook.add(tab, text="Kiosks & Server")
+
+        server_frame = tk.LabelFrame(
+            tab,
+            text="LAN Server Control",
+            font=("Segoe UI", 12, "bold"),
+            bg=BG_CARD,
+            fg=FG_PRIMARY,
+            padx=14,
+            pady=12,
+        )
+        server_frame.pack(fill=tk.X, pady=(0, 12))
+
+        port_var = tk.StringVar(value="8080")
+        server_status_label = tk.Label(
+            server_frame,
+            text="",
+            font=("Segoe UI", 10, "bold"),
+            bg=BG_CARD,
+            fg=FG_MUTED,
+        )
+
+        def refresh_server_label() -> None:
+            if self._server is not None:
+                server_status_label.config(text=f"Running on 0.0.0.0:{self._server_port}", fg="#4ade80")
+            else:
+                server_status_label.config(text="Stopped", fg=FG_MUTED)
+
+        def start_srv() -> None:
+            if self._server is not None:
+                self.toast.show("Server is already running.", kind="info")
+                return
+            try:
+                port = int(port_var.get())
+                server, _thread = start_server("0.0.0.0", port, self.db_path)
+            except Exception as exc:
+                self.toast.show(str(exc), kind="error")
+                return
+            self._server = server
+            self._server_port = port
+            refresh_server_label()
+            self.toast.show(f"LAN server started on port {port}.", kind="success")
+
+        def stop_srv() -> None:
+            self._stop_server()
+            refresh_server_label()
+            self.toast.show("LAN server stopped.", kind="info")
+
+        tk.Label(server_frame, text="Port:", bg=BG_CARD, fg="#e2e8f0").pack(side=tk.LEFT)
+        tk.Entry(server_frame, textvariable=port_var, width=8).pack(side=tk.LEFT, padx=(4, 10))
+        tk.Button(server_frame, text="Start Server", bg=ACCENT_GREEN, fg="#ffffff", relief=tk.FLAT, cursor="hand2", command=start_srv).pack(
+            side=tk.LEFT, padx=(0, 6)
+        )
+        tk.Button(server_frame, text="Stop Server", bg=ACCENT_RED, fg="#ffffff", relief=tk.FLAT, cursor="hand2", command=stop_srv).pack(
+            side=tk.LEFT, padx=(0, 14)
+        )
+        server_status_label.pack(side=tk.LEFT)
+        refresh_server_label()
+
+        integrity_frame = tk.LabelFrame(
+            tab,
+            text="Ballot Tamper-Evidence Check",
+            font=("Segoe UI", 12, "bold"),
+            bg=BG_CARD,
+            fg=FG_PRIMARY,
+            padx=14,
+            pady=10,
+        )
+        integrity_frame.pack(fill=tk.X, pady=(0, 12))
+
+        integrity_label = tk.Label(integrity_frame, text="Not checked yet.", bg=BG_CARD, fg=FG_MUTED, font=("Segoe UI", 10))
+
+        def check_integrity() -> None:
+            ok, message = verify_ballot_integrity(self.db_path)
+            integrity_label.config(text=message, fg="#4ade80" if ok else "#f87171")
+            self.toast.show(message, kind="success" if ok else "error", duration_ms=3500)
+
+        tk.Button(
+            integrity_frame,
+            text="Verify Ballot Integrity",
+            bg=ACCENT_BLUE,
+            fg="#ffffff",
+            relief=tk.FLAT,
+            cursor="hand2",
+            command=check_integrity,
+        ).pack(side=tk.LEFT, padx=(0, 12))
+        integrity_label.pack(side=tk.LEFT)
+
+        reg_frame = tk.Frame(tab, bg=BG_CARD, padx=14, pady=10)
+        reg_frame.pack(fill=tk.X, pady=(0, 10))
+
+        kiosk_id_var = tk.StringVar()
+        kiosk_pw_var = tk.StringVar()
+        tk.Label(reg_frame, text="Booth ID:", bg=BG_CARD, fg="#e2e8f0").pack(side=tk.LEFT)
+        tk.Entry(reg_frame, textvariable=kiosk_id_var, width=16).pack(side=tk.LEFT, padx=(4, 10))
+        tk.Label(reg_frame, text="Password:", bg=BG_CARD, fg="#e2e8f0").pack(side=tk.LEFT)
+        tk.Entry(reg_frame, textvariable=kiosk_pw_var, show="*", width=16).pack(side=tk.LEFT, padx=(4, 10))
+
+        tree = ttk.Treeview(tab, columns=("id", "enabled", "state", "last_seen"), show="headings", height=10)
+        tree.heading("id", text="Booth ID")
+        tree.heading("enabled", text="Enabled")
+        tree.heading("state", text="Session State")
+        tree.heading("last_seen", text="Last Seen")
+        tree.column("id", width=180, anchor=tk.W)
+        tree.column("enabled", width=100, anchor=tk.CENTER)
+        tree.column("state", width=130, anchor=tk.CENTER)
+        tree.column("last_seen", width=220, anchor=tk.W)
+        tree.pack(fill=tk.BOTH, expand=True)
+
+        def refresh_kiosks() -> None:
+            for item in tree.get_children():
+                tree.delete(item)
+            for row in list_kiosks(self.db_path):
+                tree.insert(
+                    "",
+                    tk.END,
+                    values=(
+                        row["kiosk_id"],
+                        "Yes" if row["enabled"] else "Revoked",
+                        row["state"],
+                        row["last_seen"] or "Never",
+                    ),
+                )
+
+        def add_kiosk_action() -> None:
+            try:
+                register_kiosk(kiosk_id_var.get(), kiosk_pw_var.get(), self.db_path)
+            except ValueError as exc:
+                self.toast.show(str(exc), kind="warning")
+                return
+            kiosk_id_var.set("")
+            kiosk_pw_var.set("")
+            refresh_kiosks()
+            self.toast.show("Booth registered.", kind="success")
+
+        def toggle_kiosk_action() -> None:
+            selected = tree.focus()
+            if not selected:
+                self.toast.show("Select a booth first.", kind="warning")
+                return
+            values = tree.item(selected, "values")
+            currently_enabled = values[1] == "Yes"
+            set_kiosk_enabled(values[0], not currently_enabled, self.db_path)
+            refresh_kiosks()
+            self.toast.show(
+                f"Booth '{values[0]}' {'revoked' if currently_enabled else 'enabled'}.",
+                kind="info",
+            )
+
+        tk.Button(reg_frame, text="Register Booth", bg=ACCENT_BLUE, fg="#ffffff", relief=tk.FLAT, cursor="hand2", command=add_kiosk_action).pack(
+            side=tk.LEFT, padx=(0, 6)
+        )
+        tk.Button(reg_frame, text="Enable / Revoke", bg=ACCENT_AMBER, fg="#111827", relief=tk.FLAT, cursor="hand2", command=toggle_kiosk_action).pack(
+            side=tk.LEFT, padx=(0, 6)
+        )
+        tk.Button(reg_frame, text="Refresh", bg="#475569", fg="#ffffff", relief=tk.FLAT, cursor="hand2", command=refresh_kiosks).pack(
+            side=tk.LEFT
+        )
+        refresh_kiosks()
 
     def _build_settings_tab(self, notebook: ttk.Notebook) -> None:
         tab = tk.Frame(notebook, bg=BG_DARK, padx=16, pady=16)
