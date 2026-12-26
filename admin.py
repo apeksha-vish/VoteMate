@@ -4,7 +4,7 @@ import sys
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from auth import Session, authenticate, can_manage_house, change_password
+from auth import Session, authenticate, can_manage_house, change_password, create_user, has_users
 from database import DB_PATH, HOUSES, HOUSE_POSTS, init_db
 from server import get_local_lan_ip, start_server
 from services import (
@@ -40,7 +40,10 @@ from ui_utils import (
     HOUSE_COLORS,
     Toast,
     apply_dark_theme,
+    get_asset_path,
+    load_bg_image,
     make_scrollable_frame,
+    place_background,
 )
 
 BASE_DIR = (
@@ -69,12 +72,13 @@ class AdminPortalApp:
         self.root.minsize(920, 640)
         self.root.configure(bg=BG_DARK)
 
-        icon_path = BASE_DIR / "icon2.ico"
+        icon_path = get_asset_path("icon2.ico")
         if icon_path.exists():
             try:
                 self.root.iconbitmap(str(icon_path))
             except tk.TclError:
                 pass
+        self._bg_login = load_bg_image("image2.png")
 
         self.toast = Toast(self.root)
         self.session: Session | None = None
@@ -113,9 +117,13 @@ class AdminPortalApp:
         return [self.session.house] if self.session.house else []
 
     def _show_login(self) -> None:
+        if not has_users(self.db_path):
+            self._show_first_run_setup()
+            return
         self._clear()
         self.session = None
         self.status_btn = None
+        place_background(self.container, self._bg_login)
 
         card = tk.Frame(self.container, bg=BG_CARD, padx=40, pady=36)
         card.place(relx=0.5, rely=0.5, anchor=tk.CENTER)
@@ -182,6 +190,89 @@ class AdminPortalApp:
             pady=8,
             cursor="hand2",
             command=submit,
+        ).pack(fill=tk.X)
+
+    def _show_first_run_setup(self) -> None:
+        self._clear()
+        self.session = None
+        self.status_btn = None
+        place_background(self.container, self._bg_login)
+
+        card = tk.Frame(self.container, bg=BG_CARD, padx=40, pady=34)
+        card.place(relx=0.5, rely=0.5, anchor=tk.CENTER)
+
+        tk.Label(
+            card,
+            text="First-Time Admin Setup",
+            font=("Segoe UI", 20, "bold"),
+            bg=BG_CARD,
+            fg=FG_PRIMARY,
+        ).pack(pady=(0, 6))
+        tk.Label(
+            card,
+            text="Create your Super Admin account to get started.",
+            font=("Segoe UI", 10),
+            bg=BG_CARD,
+            fg=FG_MUTED,
+        ).pack(pady=(0, 18))
+
+        username_var = tk.StringVar(value="admin")
+        pw1_var = tk.StringVar()
+        pw2_var = tk.StringVar()
+
+        tk.Label(card, text="Username", font=("Segoe UI", 11), bg=BG_CARD, fg="#cbd5e1").pack(anchor=tk.W)
+        u_entry = tk.Entry(card, textvariable=username_var, font=("Segoe UI", 12), width=28)
+        u_entry.pack(fill=tk.X, ipady=4, pady=(4, 12))
+
+        tk.Label(card, text="Password (min 4 chars)", font=("Segoe UI", 11), bg=BG_CARD, fg="#cbd5e1").pack(anchor=tk.W)
+        p1_entry = tk.Entry(card, textvariable=pw1_var, font=("Segoe UI", 12), show="*", width=28)
+        p1_entry.pack(fill=tk.X, ipady=4, pady=(4, 12))
+        p1_entry.focus_set()
+
+        tk.Label(card, text="Confirm Password", font=("Segoe UI", 11), bg=BG_CARD, fg="#cbd5e1").pack(anchor=tk.W)
+        p2_entry = tk.Entry(card, textvariable=pw2_var, font=("Segoe UI", 12), show="*", width=28)
+        p2_entry.pack(fill=tk.X, ipady=4, pady=(4, 8))
+
+        err = tk.Label(card, text="", font=("Segoe UI", 10), bg=BG_CARD, fg="#f87171", height=1)
+        err.pack(fill=tk.X, pady=(0, 12))
+
+        def create_admin() -> None:
+            uname = username_var.get().strip()
+            pw1 = pw1_var.get()
+            pw2 = pw2_var.get()
+            if not uname:
+                err.config(text="Username is required.")
+                return
+            if len(pw1) < 4:
+                err.config(text="Password must be at least 4 characters.")
+                return
+            if pw1 != pw2:
+                err.config(text="Passwords do not match.")
+                return
+            try:
+                create_user(uname, pw1, "superadmin", db_path=self.db_path)
+            except Exception as exc:
+                err.config(text=str(exc))
+                return
+            session = authenticate(uname, pw1, self.db_path)
+            if session is not None:
+                self.session = session
+                self._show_dashboard()
+                self.toast.show(f"Admin account '{uname}' created!", kind="success")
+            else:
+                self._show_login()
+
+        p2_entry.bind("<Return>", lambda _: create_admin())
+        tk.Button(
+            card,
+            text="Create Admin Account",
+            font=("Segoe UI", 12, "bold"),
+            bg=ACCENT_GREEN,
+            fg="#ffffff",
+            relief=tk.FLAT,
+            pady=8,
+            cursor="hand2",
+            command=create_admin,
         ).pack(fill=tk.X)
 
     def _show_dashboard(self) -> None:

@@ -123,6 +123,13 @@ def change_password(
     return True
 
 
+def has_users(db_path: Path | str = DB_PATH) -> bool:
+    init_db(db_path)
+    with get_connection(db_path) as conn:
+        row = conn.execute("SELECT COUNT(*) AS count FROM users").fetchone()
+    return int(row["count"]) > 0
+
+
 def can_manage_house(session: Session, house: str) -> bool:
     if session.role == "superadmin":
         return True

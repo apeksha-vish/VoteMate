@@ -30,7 +30,10 @@ from ui_utils import (
     HOUSE_COLORS,
     Toast,
     apply_dark_theme,
+    get_asset_path,
+    load_bg_image,
     make_scrollable_frame,
+    place_background,
 )
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -210,12 +213,15 @@ class VotingKioskApp:
         self.root.protocol("WM_DELETE_WINDOW", self._prompt_exit_password)
 
     def _load_assets(self) -> None:
-        icon_path = BASE_DIR / "icon2.ico"
+        icon_path = get_asset_path("icon2.ico")
         if icon_path.exists():
             try:
                 self.root.iconbitmap(str(icon_path))
             except tk.TclError:
                 pass
+        self._bg_kiosk = load_bg_image("image2.png")
+        self._bg_ballot = load_bg_image("f.png")
+        self._bg_confirm = load_bg_image("f2.png")
 
     def _toggle_fullscreen(self, _event: tk.Event | None = None) -> None:
         self._fullscreen = not self._fullscreen
@@ -242,6 +248,7 @@ class VotingKioskApp:
     def _build_booth_login_screen(self) -> None:
         self._clear_container()
         self.locked_active = False
+        place_background(self.container, self._bg_kiosk)
         saved = _load_kiosk_config()
 
         card = tk.Frame(self.container, bg=BG_CARD, padx=40, pady=30)
@@ -373,6 +380,7 @@ class VotingKioskApp:
 
     def _build_unlock_screen(self) -> None:
         self._clear_container()
+        place_background(self.container, self._bg_kiosk)
         card = tk.Frame(self.container, bg=BG_CARD, padx=40, pady=32)
         card.place(relx=0.5, rely=0.5, anchor=tk.CENTER)
 
@@ -426,6 +434,7 @@ class VotingKioskApp:
 
     def _build_set_exit_password_screen(self) -> None:
         self._clear_container()
+        place_background(self.container, self._bg_kiosk)
         card = tk.Frame(self.container, bg=BG_CARD, padx=40, pady=32)
         card.place(relx=0.5, rely=0.5, anchor=tk.CENTER)
 
@@ -486,6 +495,7 @@ class VotingKioskApp:
 
     def _build_entry_screen(self) -> None:
         self._clear_container()
+        place_background(self.container, self._bg_kiosk)
         self.verified_house = None
         self.verified_code = None
         self.ballot_posts = []
@@ -644,6 +654,7 @@ class VotingKioskApp:
 
     def _build_ballot_screen(self) -> None:
         self._clear_container()
+        place_background(self.container, self._bg_ballot)
         house = self.verified_house or ""
         bg, fg = HOUSE_COLORS.get(house, ("#334155", FG_PRIMARY))
 
@@ -722,6 +733,7 @@ class VotingKioskApp:
 
     def _build_confirm_screen(self) -> None:
         self._clear_container()
+        place_background(self.container, self._bg_confirm)
         tk.Label(
             self.container,
             text="Confirm Your Ballot",

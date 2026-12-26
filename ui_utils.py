@@ -1,3 +1,5 @@
+from pathlib import Path
+import sys
 import tkinter as tk
 from tkinter import ttk
 
@@ -25,6 +27,74 @@ TOAST_COLORS = {
     "warning": (ACCENT_AMBER, "#111827"),
     "error": (ACCENT_RED, "#ffffff"),
 }
+
+
+def get_asset_path(filename: str) -> Path:
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return Path(sys._MEIPASS) / filename
+    return Path(__file__).resolve().parent / filename
+
+
+def load_bg_image(filename: str) -> object | None:
+    path = get_asset_path(filename)
+    if not path.exists():
+        return None
+    try:
+        from PIL import Image
+
+        return Image.open(path)
+    except Exception:
+        pass
+    try:
+        return tk.PhotoImage(file=str(path))
+    except tk.TclError:
+        return None
+
+
+def place_background(parent: tk.Widget, image: object | None) -> tk.Label | None:
+    if image is None:
+        return None
+    label = tk.Label(parent, borderwidth=0, bg=BG_DARK)
+    label.place(x=0, y=0, relwidth=1, relheight=1)
+    label.lower()
+
+    if hasattr(image, "resize"):
+        from PIL import Image, ImageTk
+
+        state = {"after_id": None, "photo": None}
+
+        def render(width: int, height: int) -> None:
+            if width < 2 or height < 2 or not label.winfo_exists():
+                return
+            img_w, img_h = image.size
+            scale = max(width / img_w, height / img_h)
+            new_w = max(int(img_w * scale), width)
+            new_h = max(int(img_h * scale), height)
+            resized = image.resize((new_w, new_h), Image.Resampling.LANCZOS)
+            left = max((new_w - width) // 2, 0)
+            top = max((new_h - height) // 2, 0)
+            cropped = resized.crop((left, top, left + width, top + height))
+            photo = ImageTk.PhotoImage(cropped)
+            state["photo"] = photo
+            label.config(image=photo)
+            label.image = photo
+
+        def on_resize(event: tk.Event) -> None:
+            if state["after_id"] is not None:
+                try:
+                    parent.after_cancel(state["after_id"])
+                except tk.TclError:
+                    pass
+            w, h = event.width, event.height
+            state["after_id"] = parent.after(40, lambda: render(w, h))
+
+        parent.bind("<Configure>", on_resize, add="+")
+        parent.update_idletasks()
+        render(max(parent.winfo_width(), 960), max(parent.winfo_height(), 700))
+    else:
+        label.config(image=image)
+        label.image = image
+    return label
 
 
 def apply_dark_theme(root: tk.Tk) -> None:
