@@ -12,15 +12,44 @@ from services import (
     delete_candidate,
     delete_post,
     generate_otvc_batch,
+    get_election_status,
     get_house_results,
+    get_otvc_summary,
     get_post_id,
     get_post_results,
     list_candidates,
     list_posts,
     reset_election_data,
+    set_election_status,
+)
+from ui_utils import (
+    ACCENT_AMBER,
+    ACCENT_BLUE,
+    ACCENT_GREEN,
+    ACCENT_RED,
+    BG_CARD,
+    BG_DARK,
+    BG_INPUT,
+    FG_MUTED,
+    FG_PRIMARY,
+    HOUSE_COLORS,
+    Toast,
+    apply_dark_theme,
+    make_scrollable_frame,
 )
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = (
+    Path(sys.executable).resolve().parent
+    if getattr(sys, "frozen", False)
+    else Path(__file__).resolve().parent
+)
+
+
+def _format_otvc_grid(codes: list[str], columns: int = 4) -> str:
+    rows: list[str] = []
+    for idx in range(0, len(codes), columns):
+        rows.append("        ".join(codes[idx : idx + columns]))
+    return "\n\n".join(rows)
 
 
 class AdminPortalApp:
@@ -28,11 +57,12 @@ class AdminPortalApp:
         self.root = root
         self.db_path = db_path
         init_db(self.db_path)
+        apply_dark_theme(self.root)
 
         self.root.title("VoteMate Admin Portal")
-        self.root.geometry("1040x720")
-        self.root.minsize(900, 640)
-        self.root.configure(bg="#0f172a")
+        self.root.geometry("1080x740")
+        self.root.minsize(920, 640)
+        self.root.configure(bg=BG_DARK)
 
         icon_path = BASE_DIR / "icon2.ico"
         if icon_path.exists():
@@ -41,8 +71,10 @@ class AdminPortalApp:
             except tk.TclError:
                 pass
 
+        self.toast = Toast(self.root)
         self.session: Session | None = None
-        self.container = tk.Frame(self.root, bg="#0f172a")
+        self.status_btn: tk.Button | None = None
+        self.container = tk.Frame(self.root, bg=BG_DARK)
         self.container.pack(fill=tk.BOTH, expand=True)
 
         self._show_login()
@@ -61,23 +93,24 @@ class AdminPortalApp:
     def _show_login(self) -> None:
         self._clear()
         self.session = None
+        self.status_btn = None
 
-        card = tk.Frame(self.container, bg="#1e293b", padx=40, pady=36)
+        card = tk.Frame(self.container, bg=BG_CARD, padx=40, pady=36)
         card.place(relx=0.5, rely=0.5, anchor=tk.CENTER)
 
         tk.Label(
             card,
             text="VoteMate Admin Login",
             font=("Segoe UI", 20, "bold"),
-            bg="#1e293b",
-            fg="#f8fafc",
+            bg=BG_CARD,
+            fg=FG_PRIMARY,
         ).pack(pady=(0, 20))
 
         tk.Label(
             card,
             text="Username",
             font=("Segoe UI", 11),
-            bg="#1e293b",
+            bg=BG_CARD,
             fg="#cbd5e1",
         ).pack(anchor=tk.W)
         username_var = tk.StringVar()
@@ -89,7 +122,7 @@ class AdminPortalApp:
             card,
             text="Password",
             font=("Segoe UI", 11),
-            bg="#1e293b",
+            bg=BG_CARD,
             fg="#cbd5e1",
         ).pack(anchor=tk.W)
         password_var = tk.StringVar()
@@ -100,30 +133,32 @@ class AdminPortalApp:
             show="*",
             width=28,
         )
-        pw_entry.pack(fill=tk.X, ipady=4, pady=(4, 20))
+        pw_entry.pack(fill=tk.X, ipady=4, pady=(4, 8))
+
+        error_label = tk.Label(card, text="", font=("Segoe UI", 10), bg=BG_CARD, fg="#f87171", height=1)
+        error_label.pack(fill=tk.X, pady=(0, 12))
 
         def submit() -> None:
             session = authenticate(username_var.get(), password_var.get(), self.db_path)
             if session is None:
-                messagebox.showwarning(
-                    "Login Failed",
-                    "Invalid username or password.",
-                    parent=self.root,
-                )
+                error_label.config(text="Invalid username or password.")
+                self.toast.show("Invalid username or password.", kind="warning")
                 password_var.set("")
                 return
             self.session = session
             self._show_dashboard()
+            self.toast.show(f"Signed in as {session.username}.", kind="success")
 
         pw_entry.bind("<Return>", lambda _: submit())
         tk.Button(
             card,
             text="Sign In",
             font=("Segoe UI", 12, "bold"),
-            bg="#2563eb",
+            bg=ACCENT_BLUE,
             fg="#ffffff",
             relief=tk.FLAT,
             pady=8,
+            cursor="hand2",
             command=submit,
         ).pack(fill=tk.X)
 
@@ -133,7 +168,7 @@ class AdminPortalApp:
             self._show_login()
             return
 
-        header = tk.Frame(self.container, bg="#1e293b", padx=20, pady=12)
+        header = tk.Frame(self.container, bg=BG_CARD, padx=20, pady=12)
         header.pack(fill=tk.X)
 
         role_text = (
@@ -145,8 +180,8 @@ class AdminPortalApp:
             header,
             text=f"VoteMate Admin — {self.session.username} ({role_text})",
             font=("Segoe UI", 14, "bold"),
-            bg="#1e293b",
-            fg="#f8fafc",
+            bg=BG_CARD,
+            fg=FG_PRIMARY,
         ).pack(side=tk.LEFT)
 
         tk.Button(
@@ -157,7 +192,8 @@ class AdminPortalApp:
             fg="#ffffff",
             relief=tk.FLAT,
             padx=12,
-            pady=4,
+            pady=5,
+            cursor="hand2",
             command=self._show_login,
         ).pack(side=tk.RIGHT)
 
@@ -165,13 +201,28 @@ class AdminPortalApp:
             header,
             text="Launch Kiosk",
             font=("Segoe UI", 10, "bold"),
-            bg="#16a34a",
+            bg=ACCENT_GREEN,
             fg="#ffffff",
             relief=tk.FLAT,
             padx=12,
-            pady=4,
+            pady=5,
+            cursor="hand2",
             command=self._launch_kiosk,
         ).pack(side=tk.RIGHT, padx=(0, 8))
+
+        if self.session.role == "superadmin":
+            self.status_btn = tk.Button(
+                header,
+                text="",
+                font=("Segoe UI", 10, "bold"),
+                relief=tk.FLAT,
+                padx=12,
+                pady=5,
+                cursor="hand2",
+                command=self._toggle_election_status,
+            )
+            self.status_btn.pack(side=tk.RIGHT, padx=(0, 8))
+            self._refresh_status_button()
 
         notebook = ttk.Notebook(self.container)
         notebook.pack(fill=tk.BOTH, expand=True, padx=16, pady=16)
@@ -183,15 +234,51 @@ class AdminPortalApp:
             self._build_posts_tab(notebook)
         self._build_settings_tab(notebook)
 
-    def _launch_kiosk(self) -> None:
-        kiosk_path = BASE_DIR / "voting.py"
-        if not kiosk_path.exists():
-            messagebox.showerror("Missing File", "voting.py was not found.", parent=self.root)
+    def _refresh_status_button(self) -> None:
+        if self.status_btn is None or not self.status_btn.winfo_exists():
             return
-        subprocess.Popen([sys.executable, str(kiosk_path)], cwd=str(BASE_DIR))
+        status = get_election_status(self.db_path)
+        if status == "open":
+            self.status_btn.config(text="Election: OPEN (Click to Close)", bg=ACCENT_AMBER, fg="#111827")
+        else:
+            self.status_btn.config(text="Election: CLOSED (Click to Open)", bg=ACCENT_RED, fg="#ffffff")
+
+    def _toggle_election_status(self) -> None:
+        current = get_election_status(self.db_path)
+        target = "closed" if current == "open" else "open"
+        set_election_status(target, self.db_path)
+        self._refresh_status_button()
+        self.toast.show(f"Election is now {target.upper()}.", kind="info")
+
+    def _launch_kiosk(self) -> None:
+        if getattr(sys, "frozen", False):
+            exe_path = BASE_DIR / "VoteMateKiosk.exe"
+            if not exe_path.exists():
+                self.toast.show("VoteMateKiosk.exe not found in app folder.", kind="error", duration_ms=3500)
+                return
+            subprocess.Popen([str(exe_path)], cwd=str(BASE_DIR))
+        else:
+            kiosk_path = BASE_DIR / "voting.py"
+            if not kiosk_path.exists():
+                self.toast.show("voting.py was not found.", kind="error", duration_ms=3500)
+                return
+            subprocess.Popen([sys.executable, str(kiosk_path)], cwd=str(BASE_DIR))
+        self.toast.show("Voting kiosk launched.", kind="success")
+
+    def _make_house_badge(self, parent: tk.Widget, house: str) -> tk.Label:
+        bg, fg = HOUSE_COLORS.get(house, ("#334155", FG_PRIMARY))
+        return tk.Label(
+            parent,
+            text=f"{house.capitalize()} House",
+            font=("Segoe UI", 10, "bold"),
+            bg=bg,
+            fg=fg,
+            padx=12,
+            pady=4,
+        )
 
     def _build_candidates_tab(self, notebook: ttk.Notebook) -> None:
-        tab = tk.Frame(notebook, bg="#0f172a", padx=16, pady=16)
+        tab = tk.Frame(notebook, bg=BG_DARK, padx=16, pady=16)
         notebook.add(tab, text="House Candidates")
 
         houses = self._allowed_houses()
@@ -199,39 +286,44 @@ class AdminPortalApp:
         post_var = tk.StringVar(value=HOUSE_POSTS[0])
         name_var = tk.StringVar()
 
-        controls = tk.Frame(tab, bg="#1e293b", padx=14, pady=12)
+        controls = tk.Frame(tab, bg=BG_CARD, padx=14, pady=12)
         controls.pack(fill=tk.X, pady=(0, 12))
 
-        tk.Label(controls, text="House:", bg="#1e293b", fg="#e2e8f0").pack(side=tk.LEFT)
-        house_menu = tk.OptionMenu(controls, house_var, *houses, command=lambda _: refresh())
-        house_menu.pack(side=tk.LEFT, padx=(4, 14))
+        badge = self._make_house_badge(controls, house_var.get())
+        badge.pack(side=tk.LEFT, padx=(0, 12))
 
-        tk.Label(controls, text="Post:", bg="#1e293b", fg="#e2e8f0").pack(side=tk.LEFT)
-        post_menu = tk.OptionMenu(controls, post_var, *HOUSE_POSTS, command=lambda _: refresh())
-        post_menu.pack(side=tk.LEFT, padx=(4, 14))
+        tk.Label(controls, text="House:", bg=BG_CARD, fg="#e2e8f0").pack(side=tk.LEFT)
+        tk.OptionMenu(controls, house_var, *houses, command=lambda _: refresh()).pack(side=tk.LEFT, padx=(4, 12))
 
-        tk.Label(controls, text="Candidate Name:", bg="#1e293b", fg="#e2e8f0").pack(side=tk.LEFT)
-        tk.Entry(controls, textvariable=name_var, width=24).pack(side=tk.LEFT, padx=(4, 10))
+        tk.Label(controls, text="Post:", bg=BG_CARD, fg="#e2e8f0").pack(side=tk.LEFT)
+        tk.OptionMenu(controls, post_var, *HOUSE_POSTS, command=lambda _: refresh()).pack(side=tk.LEFT, padx=(4, 12))
+
+        tk.Label(controls, text="Name:", bg=BG_CARD, fg="#e2e8f0").pack(side=tk.LEFT)
+        name_entry = tk.Entry(controls, textvariable=name_var, width=22)
+        name_entry.pack(side=tk.LEFT, padx=(4, 10))
 
         tree = ttk.Treeview(tab, columns=("id", "name"), show="headings", height=14)
         tree.heading("id", text="ID")
         tree.heading("name", text="Candidate Name")
         tree.column("id", width=80, anchor=tk.CENTER)
-        tree.column("name", width=400, anchor=tk.W)
+        tree.column("name", width=440, anchor=tk.W)
         tree.pack(fill=tk.BOTH, expand=True)
 
         def refresh() -> None:
+            house = house_var.get()
+            bg, fg = HOUSE_COLORS.get(house, ("#334155", FG_PRIMARY))
+            badge.config(text=f"{house.capitalize()} House", bg=bg, fg=fg)
             for item in tree.get_children():
                 tree.delete(item)
             post_id = get_post_id(post_var.get(), self.db_path)
             if post_id is None:
                 return
-            for cand in list_candidates(post_id, house_var.get(), self.db_path):
+            for cand in list_candidates(post_id, house, self.db_path):
                 tree.insert("", tk.END, values=(cand["id"], cand["name"]))
 
         def add_action() -> None:
             if not self.session or not can_manage_house(self.session, house_var.get()):
-                messagebox.showwarning("Access Denied", "Not authorized for this house.", parent=self.root)
+                self.toast.show("Not authorized for this house.", kind="error")
                 return
             post_id = get_post_id(post_var.get(), self.db_path)
             if post_id is None:
@@ -239,65 +331,126 @@ class AdminPortalApp:
             try:
                 add_candidate(post_id, name_var.get(), house_var.get(), self.db_path)
             except Exception as exc:
-                messagebox.showwarning("Error", str(exc), parent=self.root)
+                self.toast.show(str(exc), kind="warning")
                 return
             name_var.set("")
             refresh()
+            self.toast.show("Candidate added.", kind="success")
 
         def delete_action() -> None:
             selected = tree.focus()
             if not selected:
+                self.toast.show("Select a candidate first.", kind="warning")
                 return
             values = tree.item(selected, "values")
             if not values:
                 return
+            if not messagebox.askyesno(
+                "Delete Candidate",
+                f"Delete candidate '{values[1]}'?",
+                parent=self.root,
+            ):
+                return
             delete_candidate(int(values[0]), self.db_path)
             refresh()
+            self.toast.show("Candidate deleted.", kind="info")
 
-        tk.Button(controls, text="Add", bg="#2563eb", fg="#ffffff", relief=tk.FLAT, command=add_action).pack(
+        name_entry.bind("<Return>", lambda _: add_action())
+        tk.Button(controls, text="Add", bg=ACCENT_BLUE, fg="#ffffff", relief=tk.FLAT, cursor="hand2", command=add_action).pack(
             side=tk.LEFT, padx=(0, 6)
         )
-        tk.Button(controls, text="Delete Selected", bg="#dc2626", fg="#ffffff", relief=tk.FLAT, command=delete_action).pack(
-            side=tk.LEFT
-        )
+        tk.Button(
+            controls,
+            text="Delete Selected",
+            bg=ACCENT_RED,
+            fg="#ffffff",
+            relief=tk.FLAT,
+            cursor="hand2",
+            command=delete_action,
+        ).pack(side=tk.LEFT)
         refresh()
 
     def _build_otvc_tab(self, notebook: ttk.Notebook) -> None:
-        tab = tk.Frame(notebook, bg="#0f172a", padx=16, pady=16)
+        tab = tk.Frame(notebook, bg=BG_DARK, padx=16, pady=16)
         notebook.add(tab, text="OTVC Codes")
 
         houses = self._allowed_houses()
         house_var = tk.StringVar(value=houses[0])
         count_var = tk.StringVar(value="10")
         replace_var = tk.BooleanVar(value=False)
+        grid_var = tk.BooleanVar(value=True)
+        last_codes: list[str] = []
 
-        form = tk.Frame(tab, bg="#1e293b", padx=16, pady=14)
-        form.pack(fill=tk.X, pady=(0, 12))
+        form = tk.Frame(tab, bg=BG_CARD, padx=16, pady=12)
+        form.pack(fill=tk.X, pady=(0, 8))
 
-        tk.Label(form, text="House:", bg="#1e293b", fg="#e2e8f0").pack(side=tk.LEFT)
-        tk.OptionMenu(form, house_var, *houses).pack(side=tk.LEFT, padx=(4, 14))
+        badge = self._make_house_badge(form, house_var.get())
+        badge.pack(side=tk.LEFT, padx=(0, 12))
 
-        tk.Label(form, text="Count (1-500):", bg="#1e293b", fg="#e2e8f0").pack(side=tk.LEFT)
-        tk.Entry(form, textvariable=count_var, width=8).pack(side=tk.LEFT, padx=(4, 14))
+        tk.Label(form, text="House:", bg=BG_CARD, fg="#e2e8f0").pack(side=tk.LEFT)
+        tk.OptionMenu(form, house_var, *houses, command=lambda _: refresh_summary()).pack(side=tk.LEFT, padx=(4, 12))
+
+        tk.Label(form, text="Count (1-500):", bg=BG_CARD, fg="#e2e8f0").pack(side=tk.LEFT)
+        tk.Entry(form, textvariable=count_var, width=7).pack(side=tk.LEFT, padx=(4, 12))
 
         tk.Checkbutton(
             form,
-            text="Replace existing codes for house",
+            text="Replace existing",
             variable=replace_var,
-            bg="#1e293b",
+            bg=BG_CARD,
             fg="#e2e8f0",
-            selectcolor="#0f172a",
-            activebackground="#1e293b",
-        ).pack(side=tk.LEFT, padx=(0, 14))
+            selectcolor=BG_DARK,
+            activebackground=BG_CARD,
+        ).pack(side=tk.LEFT, padx=(0, 10))
 
-        output = tk.Text(tab, height=16, font=("Consolas", 11), bg="#1e293b", fg="#f8fafc")
+        tk.Checkbutton(
+            form,
+            text="4-column printable",
+            variable=grid_var,
+            bg=BG_CARD,
+            fg="#e2e8f0",
+            selectcolor=BG_DARK,
+            activebackground=BG_CARD,
+        ).pack(side=tk.LEFT, padx=(0, 12))
+
+        summary_label = tk.Label(tab, text="", font=("Segoe UI", 10, "bold"), bg=BG_DARK, fg=FG_MUTED, anchor=tk.W)
+        summary_label.pack(fill=tk.X, pady=(0, 8))
+
+        output = tk.Text(tab, height=15, font=("Consolas", 11), bg=BG_CARD, fg=FG_PRIMARY, padx=12, pady=10)
         output.pack(fill=tk.BOTH, expand=True)
 
+        def refresh_summary() -> None:
+            house = house_var.get()
+            bg, fg = HOUSE_COLORS.get(house, ("#334155", FG_PRIMARY))
+            badge.config(text=f"{house.capitalize()} House", bg=bg, fg=fg)
+            s = get_otvc_summary(house, self.db_path)
+            summary_label.config(
+                text=f"Issued: {s['issued']}    |    Used: {s['used']}    |    Remaining: {s['remaining']}"
+            )
+
+        def copy_action() -> None:
+            content = output.get("1.0", tk.END).strip()
+            if not content:
+                self.toast.show("No codes to copy.", kind="warning")
+                return
+            self.root.clipboard_clear()
+            self.root.clipboard_append(content)
+            self.toast.show("Codes copied to clipboard.", kind="success")
+
         def generate_action() -> None:
+            nonlocal last_codes
             house = house_var.get()
             if not self.session or not can_manage_house(self.session, house):
-                messagebox.showwarning("Access Denied", "Not authorized for this house.", parent=self.root)
+                self.toast.show("Not authorized for this house.", kind="error")
                 return
+            if replace_var.get():
+                existing = get_otvc_summary(house, self.db_path)["issued"]
+                if existing > 0 and not messagebox.askyesno(
+                    "Overwrite Codes",
+                    f"This will replace all {existing} existing codes for {house.capitalize()} House. Continue?",
+                    parent=self.root,
+                ):
+                    return
             try:
                 count = int(count_var.get())
                 codes = generate_otvc_batch(
@@ -307,10 +460,14 @@ class AdminPortalApp:
                     db_path=self.db_path,
                 )
             except Exception as exc:
-                messagebox.showwarning("Error", str(exc), parent=self.root)
+                self.toast.show(str(exc), kind="warning")
                 return
+            last_codes = codes
+            rendered = _format_otvc_grid(codes) if grid_var.get() else "\n".join(codes)
             output.delete("1.0", tk.END)
-            output.insert(tk.END, "\n".join(codes))
+            output.insert(tk.END, rendered)
+            refresh_summary()
+            self.toast.show(f"Generated {len(codes)} codes for {house.capitalize()} House.", kind="success")
 
             save_path = filedialog.asksaveasfilename(
                 parent=self.root,
@@ -320,75 +477,144 @@ class AdminPortalApp:
                 filetypes=[("Text Files", "*.txt")],
             )
             if save_path:
-                Path(save_path).write_text("\n".join(codes) + "\n", encoding="utf-8")
+                Path(save_path).write_text(rendered + "\n", encoding="utf-8")
+                self.toast.show("Codes exported to file.", kind="success")
 
         tk.Button(
             form,
             text="Generate & Export",
-            bg="#2563eb",
+            bg=ACCENT_BLUE,
             fg="#ffffff",
             relief=tk.FLAT,
+            cursor="hand2",
             command=generate_action,
+        ).pack(side=tk.LEFT, padx=(0, 6))
+        tk.Button(
+            form,
+            text="Copy",
+            bg="#475569",
+            fg="#ffffff",
+            relief=tk.FLAT,
+            cursor="hand2",
+            command=copy_action,
         ).pack(side=tk.LEFT)
+        refresh_summary()
 
     def _build_results_tab(self, notebook: ttk.Notebook) -> None:
-        tab = tk.Frame(notebook, bg="#0f172a", padx=16, pady=16)
+        tab = tk.Frame(notebook, bg=BG_DARK, padx=16, pady=16)
         notebook.add(tab, text="Results")
 
         houses = self._allowed_houses()
         house_var = tk.StringVar(value=houses[0])
 
-        top = tk.Frame(tab, bg="#1e293b", padx=14, pady=10)
+        top = tk.Frame(tab, bg=BG_CARD, padx=14, pady=10)
         top.pack(fill=tk.X, pady=(0, 12))
 
-        tk.Label(top, text="House:", bg="#1e293b", fg="#e2e8f0").pack(side=tk.LEFT)
-        tk.OptionMenu(top, house_var, *houses, command=lambda _: refresh()).pack(side=tk.LEFT, padx=(4, 14))
-        turnout_label = tk.Label(top, text="", bg="#1e293b", fg="#facc15", font=("Segoe UI", 11, "bold"))
+        badge = self._make_house_badge(top, house_var.get())
+        badge.pack(side=tk.LEFT, padx=(0, 12))
+
+        tk.Label(top, text="House:", bg=BG_CARD, fg="#e2e8f0").pack(side=tk.LEFT)
+        tk.OptionMenu(top, house_var, *houses, command=lambda _: refresh(show_toast=False)).pack(side=tk.LEFT, padx=(4, 14))
+        turnout_label = tk.Label(top, text="", bg=BG_CARD, fg="#facc15", font=("Segoe UI", 11, "bold"))
         turnout_label.pack(side=tk.LEFT, padx=(10, 0))
 
-        text_box = tk.Text(tab, font=("Consolas", 11), bg="#1e293b", fg="#f8fafc", height=20)
-        text_box.pack(fill=tk.BOTH, expand=True)
+        scroll_wrapper, body = make_scrollable_frame(tab, bg=BG_DARK)
+        scroll_wrapper.pack(fill=tk.BOTH, expand=True)
 
-        def refresh() -> None:
-            data = get_house_results(house_var.get(), self.db_path)
+        def render_post_section(title: str, entries: list[dict], bar_color: str) -> None:
+            section = tk.LabelFrame(
+                body,
+                text=title,
+                font=("Segoe UI", 12, "bold"),
+                bg=BG_CARD,
+                fg=FG_PRIMARY,
+                padx=16,
+                pady=12,
+            )
+            section.pack(fill=tk.X, pady=8, padx=4)
+            if not entries:
+                tk.Label(section, text="No candidates configured.", bg=BG_CARD, fg=FG_MUTED).pack(anchor=tk.W)
+                return
+            total = sum(e["votes"] for e in entries)
+            max_votes = max((e["votes"] for e in entries), default=0)
+            for entry in entries:
+                pct = (entry["votes"] / total * 100) if total > 0 else 0.0
+                row = tk.Frame(section, bg=BG_CARD)
+                row.pack(fill=tk.X, pady=5)
+                leader = " (Leader)" if max_votes > 0 and entry["votes"] == max_votes else ""
+                tk.Label(
+                    row,
+                    text=f"{entry['name']}{leader}",
+                    font=("Segoe UI", 10, "bold" if leader else "normal"),
+                    bg=BG_CARD,
+                    fg=FG_PRIMARY,
+                    width=28,
+                    anchor=tk.W,
+                ).pack(side=tk.LEFT)
+                bar_bg = tk.Canvas(row, height=18, bg=BG_INPUT, highlightthickness=0)
+                bar_bg.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=10)
+                bar_bg.update_idletasks()
+                bar_width = max(int(360 * (pct / 100)), 0)
+                if bar_width > 0:
+                    bar_bg.create_rectangle(0, 0, bar_width, 18, fill=bar_color, width=0)
+                tk.Label(
+                    row,
+                    text=f"{entry['votes']} votes ({pct:.1f}%)",
+                    font=("Consolas", 10),
+                    bg=BG_CARD,
+                    fg=FG_MUTED,
+                    width=18,
+                    anchor=tk.E,
+                ).pack(side=tk.RIGHT)
+
+        def refresh(show_toast: bool = True) -> None:
+            house = house_var.get()
+            bg, fg = HOUSE_COLORS.get(house, (ACCENT_BLUE, FG_PRIMARY))
+            badge.config(text=f"{house.capitalize()} House", bg=bg, fg=fg)
+            for child in body.winfo_children():
+                child.destroy()
+
+            data = get_house_results(house, self.db_path)
             turnout_label.config(text=f"Turnout: {data['turnout']} / {data['issued_codes']} codes used")
-            lines = [f"=== {data['house'].capitalize()} House Results ==="]
+
             for post_name, entries in data["posts"].items():
-                lines.append(f"\n[{post_name}]")
-                if not entries:
-                    lines.append("  (No candidates)")
-                for entry in entries:
-                    lines.append(f"  {entry['name']}: {entry['votes']} votes")
+                render_post_section(f"{house.capitalize()} — {post_name}", entries, bg)
 
-            custom_posts = list_posts(include_house_posts=False, db_path=self.db_path)
-            if custom_posts:
-                lines.append("\n=== Custom Posts (School-Wide) ===")
-                for post in custom_posts:
-                    pdata = get_post_results(post["id"], self.db_path)
-                    lines.append(f"\n[{pdata['name']}] (Total: {pdata['total_votes']})")
-                    for entry in pdata["candidates"]:
-                        lines.append(f"  {entry['name']}: {entry['votes']} votes")
+            for post in list_posts(include_house_posts=False, db_path=self.db_path):
+                pdata = get_post_results(post["id"], self.db_path)
+                render_post_section(
+                    f"{pdata['name']} (School-Wide, Total: {pdata['total_votes']})",
+                    pdata["candidates"],
+                    ACCENT_BLUE,
+                )
+            if show_toast:
+                self.toast.show("Results refreshed.", kind="info")
 
-            text_box.delete("1.0", tk.END)
-            text_box.insert(tk.END, "\n".join(lines))
+        tk.Button(
+            top,
+            text="Refresh",
+            bg=ACCENT_BLUE,
+            fg="#ffffff",
+            relief=tk.FLAT,
+            cursor="hand2",
+            command=lambda: refresh(show_toast=True),
+        ).pack(side=tk.RIGHT)
+        refresh(show_toast=False)
 
-        tk.Button(top, text="Refresh", bg="#2563eb", fg="#ffffff", relief=tk.FLAT, command=refresh).pack(
-            side=tk.RIGHT
-        )
-        refresh()
 
     def _build_posts_tab(self, notebook: ttk.Notebook) -> None:
-        tab = tk.Frame(notebook, bg="#0f172a", padx=16, pady=16)
+        tab = tk.Frame(notebook, bg=BG_DARK, padx=16, pady=16)
         notebook.add(tab, text="Custom Posts")
 
         post_name_var = tk.StringVar()
         cand_name_var = tk.StringVar()
 
-        top = tk.Frame(tab, bg="#1e293b", padx=14, pady=10)
+        top = tk.Frame(tab, bg=BG_CARD, padx=14, pady=10)
         top.pack(fill=tk.X, pady=(0, 12))
 
-        tk.Label(top, text="New Post:", bg="#1e293b", fg="#e2e8f0").pack(side=tk.LEFT)
-        tk.Entry(top, textvariable=post_name_var, width=22).pack(side=tk.LEFT, padx=(4, 8))
+        tk.Label(top, text="New Post:", bg=BG_CARD, fg="#e2e8f0").pack(side=tk.LEFT)
+        post_entry = tk.Entry(top, textvariable=post_name_var, width=22)
+        post_entry.pack(side=tk.LEFT, padx=(4, 8))
 
         posts_tree = ttk.Treeview(tab, columns=("id", "name"), show="headings", height=6)
         posts_tree.heading("id", text="ID")
@@ -397,10 +623,11 @@ class AdminPortalApp:
         posts_tree.column("name", width=360, anchor=tk.W)
         posts_tree.pack(fill=tk.X, pady=(0, 10))
 
-        cand_bar = tk.Frame(tab, bg="#1e293b", padx=14, pady=10)
+        cand_bar = tk.Frame(tab, bg=BG_CARD, padx=14, pady=10)
         cand_bar.pack(fill=tk.X, pady=(0, 8))
-        tk.Label(cand_bar, text="Candidate for selected post:", bg="#1e293b", fg="#e2e8f0").pack(side=tk.LEFT)
-        tk.Entry(cand_bar, textvariable=cand_name_var, width=22).pack(side=tk.LEFT, padx=(4, 8))
+        tk.Label(cand_bar, text="Candidate for selected post:", bg=BG_CARD, fg="#e2e8f0").pack(side=tk.LEFT)
+        cand_entry = tk.Entry(cand_bar, textvariable=cand_name_var, width=22)
+        cand_entry.pack(side=tk.LEFT, padx=(4, 8))
 
         cands_tree = ttk.Treeview(tab, columns=("id", "name"), show="headings", height=8)
         cands_tree.heading("id", text="ID")
@@ -432,63 +659,85 @@ class AdminPortalApp:
             try:
                 create_post(post_name_var.get(), is_house_post=False, db_path=self.db_path)
             except Exception as exc:
-                messagebox.showwarning("Error", str(exc), parent=self.root)
+                self.toast.show(str(exc), kind="warning")
                 return
             post_name_var.set("")
             refresh_posts()
+            self.toast.show("Custom post created.", kind="success")
 
         def del_post_action() -> None:
             selected = posts_tree.focus()
             if not selected:
+                self.toast.show("Select a post first.", kind="warning")
                 return
-            delete_post(int(posts_tree.item(selected, "values")[0]), self.db_path)
+            values = posts_tree.item(selected, "values")
+            if not messagebox.askyesno(
+                "Delete Post",
+                f"Delete post '{values[1]}' and all its candidates and votes?",
+                parent=self.root,
+            ):
+                return
+            delete_post(int(values[0]), self.db_path)
             refresh_posts()
+            self.toast.show("Post deleted.", kind="info")
 
         def add_cand_action() -> None:
             selected = posts_tree.focus()
             if not selected:
-                messagebox.showwarning("Select Post", "Please select a post first.", parent=self.root)
+                self.toast.show("Please select a post first.", kind="warning")
                 return
             post_id = int(posts_tree.item(selected, "values")[0])
             try:
                 add_candidate(post_id, cand_name_var.get(), None, self.db_path)
             except Exception as exc:
-                messagebox.showwarning("Error", str(exc), parent=self.root)
+                self.toast.show(str(exc), kind="warning")
                 return
             cand_name_var.set("")
             refresh_cands()
+            self.toast.show("Candidate added.", kind="success")
 
         def del_cand_action() -> None:
             selected = cands_tree.focus()
             if not selected:
+                self.toast.show("Select a candidate first.", kind="warning")
                 return
-            delete_candidate(int(cands_tree.item(selected, "values")[0]), self.db_path)
+            values = cands_tree.item(selected, "values")
+            if not messagebox.askyesno(
+                "Delete Candidate",
+                f"Delete candidate '{values[1]}'?",
+                parent=self.root,
+            ):
+                return
+            delete_candidate(int(values[0]), self.db_path)
             refresh_cands()
+            self.toast.show("Candidate deleted.", kind="info")
 
-        tk.Button(top, text="Add Post", bg="#2563eb", fg="#ffffff", relief=tk.FLAT, command=add_post_action).pack(
+        post_entry.bind("<Return>", lambda _: add_post_action())
+        cand_entry.bind("<Return>", lambda _: add_cand_action())
+        tk.Button(top, text="Add Post", bg=ACCENT_BLUE, fg="#ffffff", relief=tk.FLAT, cursor="hand2", command=add_post_action).pack(
             side=tk.LEFT, padx=(0, 6)
         )
-        tk.Button(top, text="Delete Selected", bg="#dc2626", fg="#ffffff", relief=tk.FLAT, command=del_post_action).pack(
+        tk.Button(top, text="Delete Selected", bg=ACCENT_RED, fg="#ffffff", relief=tk.FLAT, cursor="hand2", command=del_post_action).pack(
             side=tk.LEFT
         )
-        tk.Button(cand_bar, text="Add Candidate", bg="#2563eb", fg="#ffffff", relief=tk.FLAT, command=add_cand_action).pack(
+        tk.Button(cand_bar, text="Add Candidate", bg=ACCENT_BLUE, fg="#ffffff", relief=tk.FLAT, cursor="hand2", command=add_cand_action).pack(
             side=tk.LEFT, padx=(0, 6)
         )
-        tk.Button(cand_bar, text="Delete Selected", bg="#dc2626", fg="#ffffff", relief=tk.FLAT, command=del_cand_action).pack(
+        tk.Button(cand_bar, text="Delete Selected", bg=ACCENT_RED, fg="#ffffff", relief=tk.FLAT, cursor="hand2", command=del_cand_action).pack(
             side=tk.LEFT
         )
         refresh_posts()
 
     def _build_settings_tab(self, notebook: ttk.Notebook) -> None:
-        tab = tk.Frame(notebook, bg="#0f172a", padx=16, pady=16)
+        tab = tk.Frame(notebook, bg=BG_DARK, padx=16, pady=16)
         notebook.add(tab, text="Settings")
 
         pw_frame = tk.LabelFrame(
             tab,
             text="Change Password",
             font=("Segoe UI", 12, "bold"),
-            bg="#1e293b",
-            fg="#f8fafc",
+            bg=BG_CARD,
+            fg=FG_PRIMARY,
             padx=16,
             pady=14,
         )
@@ -497,9 +746,9 @@ class AdminPortalApp:
         old_pw = tk.StringVar()
         new_pw = tk.StringVar()
 
-        tk.Label(pw_frame, text="Current Password:", bg="#1e293b", fg="#e2e8f0").grid(row=0, column=0, sticky=tk.W, pady=4)
+        tk.Label(pw_frame, text="Current Password:", bg=BG_CARD, fg="#e2e8f0").grid(row=0, column=0, sticky=tk.W, pady=4)
         tk.Entry(pw_frame, textvariable=old_pw, show="*", width=26).grid(row=0, column=1, padx=8, pady=4)
-        tk.Label(pw_frame, text="New Password:", bg="#1e293b", fg="#e2e8f0").grid(row=1, column=0, sticky=tk.W, pady=4)
+        tk.Label(pw_frame, text="New Password:", bg=BG_CARD, fg="#e2e8f0").grid(row=1, column=0, sticky=tk.W, pady=4)
         tk.Entry(pw_frame, textvariable=new_pw, show="*", width=26).grid(row=1, column=1, padx=8, pady=4)
 
         def update_pw() -> None:
@@ -508,15 +757,16 @@ class AdminPortalApp:
             try:
                 ok = change_password(self.session, old_pw.get(), new_pw.get(), self.db_path)
             except ValueError as exc:
-                messagebox.showwarning("Error", str(exc), parent=self.root)
+                self.toast.show(str(exc), kind="warning")
                 return
             if not ok:
-                messagebox.showwarning("Error", "Current password is incorrect.", parent=self.root)
+                self.toast.show("Current password is incorrect.", kind="error")
                 return
-            messagebox.showinfo("Updated", "Password changed. Please sign in again.", parent=self.root)
-            self._show_login()
 
-        tk.Button(pw_frame, text="Update Password", bg="#2563eb", fg="#ffffff", relief=tk.FLAT, command=update_pw).grid(
+            self._show_login()
+            self.toast.show("Password changed. Please sign in again.", kind="success")
+
+        tk.Button(pw_frame, text="Update Password", bg=ACCENT_BLUE, fg="#ffffff", relief=tk.FLAT, cursor="hand2", command=update_pw).grid(
             row=2, column=1, sticky=tk.W, padx=8, pady=8
         )
 
@@ -525,8 +775,8 @@ class AdminPortalApp:
                 tab,
                 text="Election Controls",
                 font=("Segoe UI", 12, "bold"),
-                bg="#1e293b",
-                fg="#f8fafc",
+                bg=BG_CARD,
+                fg=FG_PRIMARY,
                 padx=16,
                 pady=14,
             )
@@ -546,14 +796,16 @@ class AdminPortalApp:
                 ):
                     return
                 reset_election_data(self.db_path)
-                messagebox.showinfo("Reset Complete", "All ballots have been cleared.", parent=self.root)
+                self._refresh_status_button()
+                self.toast.show("All ballots have been cleared.", kind="success")
 
             tk.Button(
                 reset_frame,
                 text="Reset Election Data",
-                bg="#dc2626",
+                bg=ACCENT_RED,
                 fg="#ffffff",
                 relief=tk.FLAT,
+                cursor="hand2",
                 command=reset_action,
             ).pack(anchor=tk.W)
 
