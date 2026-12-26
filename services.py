@@ -1,5 +1,6 @@
 import hashlib
 import secrets
+import sqlite3
 import string
 from pathlib import Path
 
@@ -22,18 +23,43 @@ def hash_otvc(code: str) -> str:
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
+def get_election_status(db_path: Path | str = DB_PATH) -> str:
+    init_db(db_path)
+    with get_connection(db_path) as conn:
+        row = conn.execute(
+            "SELECT value FROM election_state WHERE key = 'status'"
+        ).fetchone()
+    return row["value"] if row else "open"
+
+
+def set_election_status(status: str, db_path: Path | str = DB_PATH) -> None:
+    cleaned = status.strip().lower()
+    if cleaned not in ("open", "closed"):
+        raise ValueError("Election status must be 'open' or 'closed'.")
+    init_db(db_path)
+    with get_connection(db_path) as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO election_state (key, value) VALUES ('status', ?)",
+            (cleaned,),
+        )
+        conn.commit()
+
+
 def create_post(name: str, is_house_post: bool = False, db_path: Path | str = DB_PATH) -> int:
     cleaned = name.strip()
     if not cleaned:
         raise ValueError("Post name is required")
     init_db(db_path)
-    with get_connection(db_path) as conn:
-        cur = conn.execute(
-            "INSERT INTO posts (name, is_house_post) VALUES (?, ?)",
-            (cleaned, 1 if is_house_post else 0),
-        )
-        conn.commit()
-        return int(cur.lastrowid)
+    try:
+        with get_connection(db_path) as conn:
+            cur = conn.execute(
+                "INSERT INTO posts (name, is_house_post) VALUES (?, ?)",
+                (cleaned, 1 if is_house_post else 0),
+            )
+            conn.commit()
+            return int(cur.lastrowid)
+    except sqlite3.IntegrityError as exc:
+        raise ValueError(f"Post '{cleaned}' already exists.") from exc
 
 
 def list_posts(include_house_posts: bool = False, db_path: Path | str = DB_PATH) -> list[dict]:
@@ -75,13 +101,16 @@ def add_candidate(
         raise ValueError("Candidate name is required")
     cleaned_house = _validate_house(house) if house is not None else None
     init_db(db_path)
-    with get_connection(db_path) as conn:
-        cur = conn.execute(
-            "INSERT INTO candidates (post_id, house, name) VALUES (?, ?, ?)",
-            (post_id, cleaned_house, cleaned_name),
-        )
-        conn.commit()
-        return int(cur.lastrowid)
+    try:
+        with get_connection(db_path) as conn:
+            cur = conn.execute(
+                "INSERT INTO candidates (post_id, house, name) VALUES (?, ?, ?)",
+                (post_id, cleaned_house, cleaned_name),
+            )
+            conn.commit()
+            return int(cur.lastrowid)
+    except sqlite3.IntegrityError as exc:
+        raise ValueError(f"Candidate '{cleaned_name}' already exists for this post.") from exc
 
 
 def list_candidates(
@@ -146,12 +175,31 @@ def generate_otvc_batch(
     return generated
 
 
+def get_otvc_summary(house: str, db_path: Path | str = DB_PATH) -> dict[str, int]:
+    cleaned_house = _validate_house(house)
+    init_db(db_path)
+    with get_connection(db_path) as conn:
+        issued_row = conn.execute(
+            "SELECT COUNT(*) AS count FROM otvc_codes WHERE house = ?",
+            (cleaned_house,),
+        ).fetchone()
+        used_row = conn.execute(
+            "SELECT COUNT(*) AS count FROM otvc_codes WHERE house = ? AND used = 1",
+            (cleaned_house,),
+        ).fetchone()
+    issued = int(issued_row["count"])
+    used = int(used_row["count"])
+    return {"issued": issued, "used": used, "remaining": issued - used}
+
+
 def verify_otvc(house: str, code: str, db_path: Path | str = DB_PATH) -> tuple[bool, str]:
     cleaned_house = _validate_house(house)
     cleaned_code = code.strip().upper()
     if not cleaned_code:
         return False, "Please enter your voting code."
     init_db(db_path)
+    if get_election_status(db_path) != "open":
+        return False, "Election is currently closed."
     digest = hash_otvc(cleaned_code)
     with get_connection(db_path) as conn:
         row = conn.execute(
