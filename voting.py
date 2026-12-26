@@ -1,12 +1,25 @@
-﻿from pathlib import Path
+﻿import json
+from pathlib import Path
 import tkinter as tk
 
 from tkinter import messagebox
+from urllib import error as urlerror
+from urllib import request as urlrequest
 
 
 from database import DB_PATH, HOUSES, init_db
-from services import cast_ballot, get_ballot_structure, get_election_status, verify_otvc
+from services import (
+    activate_kiosk,
+    authenticate_kiosk,
+    cast_ballot,
+    close_kiosk_clean,
+    get_ballot_structure,
+    get_election_status,
+    unlock_kiosk,
+    verify_otvc,
+)
 from ui_utils import (
+    ACCENT_AMBER,
     ACCENT_BLUE,
     ACCENT_GREEN,
     ACCENT_RED,
@@ -22,6 +35,121 @@ from ui_utils import (
 
 BASE_DIR = Path(__file__).resolve().parent
 
+
+class _KioskBackend:
+    def __init__(self, server_url: str | None = None, db_path: Path | str = DB_PATH) -> None:
+        self.server_url = server_url.rstrip("/") if server_url else None
+        self.db_path = db_path
+        self.token: str | None = None
+        self.kiosk_id: str | None = None
+
+    def _http(self, method: str, path: str, payload: dict | None = None) -> tuple[int, dict]:
+        url = f"{self.server_url}{path}"
+        headers = {"Content-Type": "application/json"}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        data = json.dumps(payload).encode("utf-8") if payload is not None else None
+        req = urlrequest.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urlrequest.urlopen(req, timeout=8) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urlerror.HTTPError as exc:
+            try:
+                body = json.loads(exc.read().decode("utf-8"))
+            except ValueError:
+                body = {"error": f"HTTP {exc.code}"}
+            return exc.code, body
+        except OSError as exc:
+            return 0, {"error": f"Cannot reach server: {exc}"}
+
+    def login(self, kiosk_id: str, password: str) -> tuple[bool, str, str]:
+        if self.server_url:
+            status, body = self._http("POST", "/api/kiosk/login", {"kiosk_id": kiosk_id, "password": password})
+            if status != 200:
+                return False, "", body.get("error", "Login failed.")
+            self.token = body["token"]
+            self.kiosk_id = kiosk_id.strip()
+            return True, body["state"], ""
+        result = authenticate_kiosk(kiosk_id, password, self.db_path)
+        if result is None:
+            return False, "", "Invalid kiosk credentials or disabled booth."
+        self.token, state = result
+        self.kiosk_id = kiosk_id.strip()
+        return True, state, ""
+
+    def activate(self, exit_password: str) -> tuple[bool, str]:
+        if not self.kiosk_id:
+            return False, "Not authenticated."
+        if self.server_url:
+            status, body = self._http("POST", "/api/kiosk/activate", {"exit_password": exit_password})
+            if status != 200:
+                return False, body.get("error", "Could not activate kiosk.")
+            return True, ""
+        try:
+            activate_kiosk(self.kiosk_id, exit_password, self.db_path)
+        except ValueError as exc:
+            return False, str(exc)
+        return True, ""
+
+    def unlock(self, password: str) -> tuple[bool, str]:
+        if not self.kiosk_id:
+            return False, "Not authenticated."
+        if self.server_url:
+            status, body = self._http("POST", "/api/kiosk/unlock", {"password": password})
+            if status != 200:
+                return False, body.get("error", "Invalid exit or admin password.")
+            return True, ""
+        if not unlock_kiosk(self.kiosk_id, password, self.db_path):
+            return False, "Invalid exit or admin password."
+        return True, ""
+
+    def close_clean(self, password: str) -> tuple[bool, str]:
+        if not self.kiosk_id:
+            return True, ""
+        if self.server_url:
+            status, body = self._http("POST", "/api/kiosk/close", {"password": password})
+            if status != 200:
+                return False, body.get("error", "Invalid exit or admin password.")
+            return True, ""
+        if not close_kiosk_clean(self.kiosk_id, password, self.db_path):
+            return False, "Invalid exit or admin password."
+        return True, ""
+
+    def election_status(self) -> str:
+        if self.server_url:
+            status, body = self._http("GET", "/api/election/status")
+            return body.get("status", "closed") if status == 200 else "closed"
+        return get_election_status(self.db_path)
+
+    def verify_code(self, house: str, code: str) -> tuple[bool, str]:
+        if self.server_url:
+            status, body = self._http("POST", "/api/otvc/verify", {"house": house, "code": code})
+            if status != 200:
+                return False, body.get("error", "Verification failed.")
+            return bool(body.get("ok")), str(body.get("message", ""))
+        return verify_otvc(house, code, self.db_path)
+
+    def ballot_structure(self, house: str) -> list[dict]:
+        if self.server_url:
+            status, body = self._http("POST", "/api/ballot/structure", {"house": house})
+            return body.get("posts", []) if status == 200 else []
+        return get_ballot_structure(house, self.db_path)
+
+    def submit_ballot(self, house: str, code: str, selections: dict[int, int]) -> tuple[bool, str]:
+        if self.server_url:
+            status, body = self._http(
+                "POST",
+                "/api/ballot/cast",
+                {"house": house, "code": code, "selections": {str(k): v for k, v in selections.items()}},
+            )
+            if status != 200:
+                return False, body.get("error", "Vote rejected.")
+            return True, ""
+        try:
+            cast_ballot(house, code, selections, self.db_path)
+        except ValueError as exc:
+            return False, str(exc)
+        return True, ""
 
 
 class VotingKioskApp:
@@ -39,6 +167,9 @@ class VotingKioskApp:
         self._load_assets()
 
         self.toast = Toast(self.root)
+        self.backend = _KioskBackend(None, self.db_path)
+        self.locked_active = False
+
         self.house_var = tk.StringVar(value=HOUSES[0])
         self.code_var = tk.StringVar()
         self._formatting_code = False
@@ -53,10 +184,11 @@ class VotingKioskApp:
         self.container = tk.Frame(self.root, bg=BG_DARK)
         self.container.pack(fill=tk.BOTH, expand=True)
 
-        self._build_entry_screen()
+        self._build_booth_login_screen()
         self.root.bind("<F11>", self._toggle_fullscreen)
-        self.root.bind("<Escape>", self._confirm_exit)
-        self.root.protocol("WM_DELETE_WINDOW", self._confirm_exit)
+        self.root.bind("<Escape>", self._prompt_exit_password)
+        self.root.bind("<Alt-F4>", self._prompt_exit_password)
+        self.root.protocol("WM_DELETE_WINDOW", self._prompt_exit_password)
 
     def _load_assets(self) -> None:
         icon_path = BASE_DIR / "icon2.ico"
@@ -88,6 +220,191 @@ class VotingKioskApp:
         if self.error_label is not None and self.error_label.winfo_exists():
             self.error_label.config(text=message)
 
+    def _build_booth_login_screen(self) -> None:
+        self._clear_container()
+        self.locked_active = False
+
+        card = tk.Frame(self.container, bg=BG_CARD, padx=40, pady=30)
+        card.place(relx=0.5, rely=0.5, anchor=tk.CENTER)
+
+        tk.Label(
+            card,
+            text="VoteMate Booth Sign-In",
+            font=("Segoe UI", 20, "bold"),
+            bg=BG_CARD,
+            fg=FG_PRIMARY,
+        ).pack(pady=(0, 16))
+
+        mode_var = tk.StringVar(value="local")
+        server_var = tk.StringVar(value="http://127.0.0.1:8080")
+        kiosk_id_var = tk.StringVar()
+        password_var = tk.StringVar()
+
+        mode_row = tk.Frame(card, bg=BG_CARD)
+        mode_row.pack(fill=tk.X, pady=(0, 10))
+        tk.Radiobutton(
+            mode_row, text="Local DB", variable=mode_var, value="local", bg=BG_CARD, fg="#e2e8f0", selectcolor=BG_DARK
+        ).pack(side=tk.LEFT, padx=(0, 16))
+        tk.Radiobutton(
+            mode_row, text="LAN Server", variable=mode_var, value="lan", bg=BG_CARD, fg="#e2e8f0", selectcolor=BG_DARK
+        ).pack(side=tk.LEFT)
+
+        tk.Label(card, text="Server URL (LAN mode)", bg=BG_CARD, fg=FG_MUTED, font=("Segoe UI", 10)).pack(anchor=tk.W)
+        tk.Entry(card, textvariable=server_var, font=("Segoe UI", 11), width=30).pack(fill=tk.X, ipady=3, pady=(2, 10))
+
+        tk.Label(card, text="Kiosk Booth ID", bg=BG_CARD, fg="#e2e8f0", font=("Segoe UI", 11)).pack(anchor=tk.W)
+        id_entry = tk.Entry(card, textvariable=kiosk_id_var, font=("Segoe UI", 12), width=30)
+        id_entry.pack(fill=tk.X, ipady=4, pady=(2, 10))
+        id_entry.focus_set()
+
+        tk.Label(card, text="Booth Password", bg=BG_CARD, fg="#e2e8f0", font=("Segoe UI", 11)).pack(anchor=tk.W)
+        pw_entry = tk.Entry(card, textvariable=password_var, font=("Segoe UI", 12), show="*", width=30)
+        pw_entry.pack(fill=tk.X, ipady=4, pady=(2, 8))
+
+        err = tk.Label(card, text="", bg=BG_CARD, fg="#f87171", font=("Segoe UI", 10), height=1)
+        err.pack(fill=tk.X, pady=(0, 10))
+
+        def connect() -> None:
+            url = server_var.get().strip() if mode_var.get() == "lan" else None
+            self.backend = _KioskBackend(url, self.db_path)
+            ok, state, message = self.backend.login(kiosk_id_var.get(), password_var.get())
+            if not ok:
+                err.config(text=message)
+                self.toast.show(message, kind="warning")
+                password_var.set("")
+                return
+            if state == "active":
+                self.locked_active = True
+                self._build_unlock_screen()
+            else:
+                self._build_set_exit_password_screen()
+
+        pw_entry.bind("<Return>", lambda _: connect())
+        tk.Button(
+            card,
+            text="Connect Booth",
+            font=("Segoe UI", 12, "bold"),
+            bg=ACCENT_BLUE,
+            fg="#ffffff",
+            relief=tk.FLAT,
+            pady=8,
+            cursor="hand2",
+            command=connect,
+        ).pack(fill=tk.X)
+
+    def _build_unlock_screen(self) -> None:
+        self._clear_container()
+        card = tk.Frame(self.container, bg=BG_CARD, padx=40, pady=32)
+        card.place(relx=0.5, rely=0.5, anchor=tk.CENTER)
+
+        tk.Label(
+            card,
+            text="Booth Locked After Unclean Exit",
+            font=("Segoe UI", 18, "bold"),
+            bg=BG_CARD,
+            fg=ACCENT_AMBER,
+        ).pack(pady=(0, 10))
+        tk.Label(
+            card,
+            text=f"Enter the previous Exit Password or a Super Admin password\nto unlock booth '{self.backend.kiosk_id}'.",
+            font=("Segoe UI", 10),
+            bg=BG_CARD,
+            fg=FG_MUTED,
+            justify=tk.CENTER,
+        ).pack(pady=(0, 16))
+
+        pw_var = tk.StringVar()
+        pw_entry = tk.Entry(card, textvariable=pw_var, font=("Segoe UI", 12), show="*", width=28)
+        pw_entry.pack(fill=tk.X, ipady=4, pady=(0, 8))
+        pw_entry.focus_set()
+
+        err = tk.Label(card, text="", bg=BG_CARD, fg="#f87171", font=("Segoe UI", 10), height=1)
+        err.pack(fill=tk.X, pady=(0, 12))
+
+        def do_unlock() -> None:
+            ok, message = self.backend.unlock(pw_var.get())
+            if not ok:
+                err.config(text=message)
+                self.toast.show(message, kind="error")
+                pw_var.set("")
+                return
+            self.locked_active = False
+            self.toast.show("Booth unlocked.", kind="success")
+            self._build_set_exit_password_screen()
+
+        pw_entry.bind("<Return>", lambda _: do_unlock())
+        tk.Button(
+            card,
+            text="Unlock Booth",
+            font=("Segoe UI", 12, "bold"),
+            bg=ACCENT_AMBER,
+            fg="#111827",
+            relief=tk.FLAT,
+            pady=8,
+            cursor="hand2",
+            command=do_unlock,
+        ).pack(fill=tk.X)
+
+    def _build_set_exit_password_screen(self) -> None:
+        self._clear_container()
+        card = tk.Frame(self.container, bg=BG_CARD, padx=40, pady=32)
+        card.place(relx=0.5, rely=0.5, anchor=tk.CENTER)
+
+        tk.Label(
+            card,
+            text="Set Session Exit Password",
+            font=("Segoe UI", 18, "bold"),
+            bg=BG_CARD,
+            fg=FG_PRIMARY,
+        ).pack(pady=(0, 8))
+        tk.Label(
+            card,
+            text=f"Booth: {self.backend.kiosk_id} — This password is required to close the kiosk.",
+            font=("Segoe UI", 10),
+            bg=BG_CARD,
+            fg=FG_MUTED,
+        ).pack(pady=(0, 16))
+
+        pw1 = tk.StringVar()
+        pw2 = tk.StringVar()
+
+        tk.Label(card, text="Exit Password (min 4 chars)", bg=BG_CARD, fg="#e2e8f0").pack(anchor=tk.W)
+        e1 = tk.Entry(card, textvariable=pw1, font=("Segoe UI", 12), show="*", width=28)
+        e1.pack(fill=tk.X, ipady=4, pady=(2, 10))
+        e1.focus_set()
+
+        tk.Label(card, text="Confirm Exit Password", bg=BG_CARD, fg="#e2e8f0").pack(anchor=tk.W)
+        e2 = tk.Entry(card, textvariable=pw2, font=("Segoe UI", 12), show="*", width=28)
+        e2.pack(fill=tk.X, ipady=4, pady=(2, 8))
+
+        err = tk.Label(card, text="", bg=BG_CARD, fg="#f87171", font=("Segoe UI", 10), height=1)
+        err.pack(fill=tk.X, pady=(0, 12))
+
+        def start_session() -> None:
+            if pw1.get() != pw2.get():
+                err.config(text="Passwords do not match.")
+                return
+            ok, message = self.backend.activate(pw1.get())
+            if not ok:
+                err.config(text=message)
+                return
+            self.locked_active = True
+            self._build_entry_screen()
+            self.toast.show("Booth active and locked.", kind="success")
+
+        e2.bind("<Return>", lambda _: start_session())
+        tk.Button(
+            card,
+            text="Start Voting Session",
+            font=("Segoe UI", 12, "bold"),
+            bg=ACCENT_GREEN,
+            fg="#ffffff",
+            relief=tk.FLAT,
+            pady=8,
+            cursor="hand2",
+            command=start_session,
+        ).pack(fill=tk.X)
+
     def _build_entry_screen(self) -> None:
         self._clear_container()
         self.verified_house = None
@@ -100,21 +417,20 @@ class VotingKioskApp:
         header.pack(fill=tk.X)
         tk.Label(
             header,
-            text="VoteMate — Student Voting Kiosk",
+            text=f"VoteMate — Voting Kiosk ({self.backend.kiosk_id})",
             font=("Segoe UI", 20, "bold"),
             bg=BG_CARD,
             fg=FG_PRIMARY,
         ).pack(side=tk.LEFT)
         tk.Label(
             header,
-            text="F11: Fullscreen",
+            text="F11: Fullscreen  |  Esc: Exit (Password)",
             font=("Segoe UI", 9),
             bg=BG_CARD,
             fg=FG_MUTED,
         ).pack(side=tk.RIGHT)
 
-        is_open = get_election_status(self.db_path) == "open"
-        if not is_open:
+        if self.backend.election_status() != "open":
             tk.Label(
                 self.container,
                 text="Voting is currently closed by the administrator.",
@@ -151,12 +467,7 @@ class VotingKioskApp:
         )
         house_menu.pack(fill=tk.X, pady=(0, 14))
 
-        self.house_banner = tk.Label(
-            card,
-            text="",
-            font=("Segoe UI", 11, "bold"),
-            pady=8,
-        )
+        self.house_banner = tk.Label(card, text="", font=("Segoe UI", 11, "bold"), pady=8)
         self.house_banner.pack(fill=tk.X, pady=(0, 20))
         self._update_house_banner()
 
@@ -187,14 +498,7 @@ class VotingKioskApp:
         code_entry.focus_set()
         code_entry.bind("<Return>", lambda _: self._verify_and_continue())
 
-        self.error_label = tk.Label(
-            card,
-            text="",
-            font=("Segoe UI", 10),
-            bg=BG_CARD,
-            fg="#f87171",
-            height=1,
-        )
+        self.error_label = tk.Label(card, text="", font=("Segoe UI", 10), bg=BG_CARD, fg="#f87171", height=1)
         self.error_label.pack(fill=tk.X, pady=(0, 12))
 
         tk.Button(
@@ -223,24 +527,20 @@ class VotingKioskApp:
     def _update_house_banner(self) -> None:
         house = self.house_var.get()
         bg, fg = HOUSE_COLORS.get(house, ("#334155", FG_PRIMARY))
-        self.house_banner.config(
-            text=f"Voting for {house.capitalize()} House",
-            bg=bg,
-            fg=fg,
-        )
+        self.house_banner.config(text=f"Voting for {house.capitalize()} House", bg=bg, fg=fg)
         self._set_inline_error("")
 
     def _verify_and_continue(self) -> None:
         house = self.house_var.get()
         code = self.code_var.get().strip().upper()
-        ok, message = verify_otvc(house, code, self.db_path)
+        ok, message = self.backend.verify_code(house, code)
         if not ok:
             self._set_inline_error(message)
             self.toast.show(message, kind="warning")
             self.code_var.set("")
             return
 
-        ballot_posts = get_ballot_structure(house, self.db_path)
+        ballot_posts = self.backend.ballot_structure(house)
         if not ballot_posts:
             msg = "No candidates are currently configured for this house."
             self._set_inline_error(msg)
@@ -403,18 +703,10 @@ class VotingKioskApp:
         if not self.verified_house or not self.verified_code:
             self._build_entry_screen()
             return
-        selections = {
-            post_id: var.get() for post_id, var in self.selection_vars.items()
-        }
-        try:
-            cast_ballot(
-                self.verified_house,
-                self.verified_code,
-                selections,
-                self.db_path,
-            )
-        except ValueError as exc:
-            self.toast.show(str(exc), kind="error", duration_ms=3500)
+        selections = {post_id: var.get() for post_id, var in self.selection_vars.items()}
+        ok, message = self.backend.submit_ballot(self.verified_house, self.verified_code, selections)
+        if not ok:
+            self.toast.show(message, kind="error", duration_ms=3500)
             self._build_entry_screen()
             return
 
@@ -422,9 +714,55 @@ class VotingKioskApp:
         self._build_entry_screen()
         self.toast.show("Vote recorded anonymously. Thank you!", kind="success", duration_ms=3000)
 
-    def _confirm_exit(self, _event: tk.Event | None = None) -> None:
-        if messagebox.askyesno("Quit", "Exit the voting kiosk?", parent=self.root):
+    def _prompt_exit_password(self, _event: tk.Event | None = None) -> str:
+        if not self.locked_active:
+            if messagebox.askyesno("Quit", "Exit the voting kiosk?", parent=self.root):
+                self.root.destroy()
+            return "break"
+
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Exit Password Required")
+        dialog.geometry("380x190")
+        dialog.configure(bg=BG_CARD)
+        dialog.transient(self.root)
+        dialog.grab_set()
+        dialog.resizable(False, False)
+
+        tk.Label(
+            dialog,
+            text="Enter Exit Password or Super Admin Password:",
+            font=("Segoe UI", 10, "bold"),
+            bg=BG_CARD,
+            fg=FG_PRIMARY,
+        ).pack(pady=(18, 8))
+
+        pw_var = tk.StringVar()
+        entry = tk.Entry(dialog, textvariable=pw_var, show="*", font=("Segoe UI", 12), width=26)
+        entry.pack(ipady=3, pady=(0, 6))
+        entry.focus_set()
+
+        err = tk.Label(dialog, text="", bg=BG_CARD, fg="#f87171", font=("Segoe UI", 9))
+        err.pack()
+
+        def try_close() -> None:
+            ok, message = self.backend.close_clean(pw_var.get())
+            if not ok:
+                err.config(text=message)
+                pw_var.set("")
+                return
+            dialog.destroy()
             self.root.destroy()
+
+        entry.bind("<Return>", lambda _: try_close())
+        btns = tk.Frame(dialog, bg=BG_CARD)
+        btns.pack(pady=10)
+        tk.Button(btns, text="Cancel", bg="#475569", fg="#ffffff", relief=tk.FLAT, width=10, command=dialog.destroy).pack(
+            side=tk.LEFT, padx=6
+        )
+        tk.Button(btns, text="Exit Kiosk", bg=ACCENT_RED, fg="#ffffff", relief=tk.FLAT, width=12, command=try_close).pack(
+            side=tk.LEFT, padx=6
+        )
+        return "break"
 
 
 def main() -> None:
